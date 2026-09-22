@@ -37,6 +37,7 @@ upgrade + validation layer, not a dependency.
     - Split: 12a recording lifecycle (`models.RawClip` + `capture/recorder.py`);
       12b panel wiring (`ui/interview_panel.py`, Next gate on captured clip, Skip bypasses).
 13. **Per-answer segmentation** — save each answer as its own audio+video segment (the processing unit)
+    - Split: 13a ffmpeg conversion seam (`capture/convert.py`); 13b segmentation wiring (`capture/segmenter.py`, model/storage, panel trigger).
 14. Playback of own recorded segments
 
 ## Epic 4 — Voice Analysis (free, no LLM)

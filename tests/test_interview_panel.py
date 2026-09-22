@@ -32,6 +32,15 @@ from mockmate.ui.results_panel import EMPTY_RESULTS, results_markdown
 from mockmate.ui.tabs import interview_tab
 
 
+@pytest.fixture(autouse=True)
+def _no_real_ffmpeg(monkeypatch):
+    """Segmentation must never run a real ffmpeg in UI tests: force the
+    keep-the-raw-clip fallback so every boundary advance is hermetic."""
+    from mockmate.capture import convert
+
+    monkeypatch.setattr(convert, "ffmpeg_available", lambda name=None: None)
+
+
 def question(i: int, role: str) -> dict:
     return {
         "id": f"q_{i:03d}",
@@ -49,10 +58,14 @@ def make_bank(role: str, tmp_path: Path, n: int = 3) -> QuestionBank:
     return QuestionBank.load_from_dir(tmp_path)
 
 
-def record_current_answer(state: InterviewUIState, path: str = "/tmp/answer.webm") -> None:
-    """Simulate the webcam recorder: begin + stop one take for the current question."""
+def record_current_answer(state: InterviewUIState, name: str = "answer.webm") -> None:
+    """Simulate the webcam recorder: write a real raw clip, then begin+stop one take."""
+    raw_root = Path(state.recordings_root)
+    raw_root.mkdir(parents=True, exist_ok=True)
+    src = raw_root / f"raw-{name}"
+    src.write_bytes(b"fake webm bytes")
     begin_recording(state.session)
-    end_recording(state.session, path)
+    end_recording(state.session, str(src))
 
 
 @pytest.fixture
@@ -61,8 +74,8 @@ def bank(tmp_path: Path) -> QuestionBank:
 
 
 @pytest.fixture
-def state() -> InterviewUIState:
-    return InterviewUIState()
+def state(tmp_path: Path) -> InterviewUIState:
+    return InterviewUIState(recordings_root=tmp_path)
 
 
 class TestFormatTime:
@@ -170,12 +183,13 @@ class TestAdvanceQuestion:
         assert state.index == 1
         assert state.session.current_question_id == "q_002"
 
-    def test_recorded_clips_follow_the_boundary(self, state, bank):
+    def test_recorded_answers_follow_the_boundary(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
             record_current_answer(state)
             advance_question(state)
-        assert {clip.question_id for clip in state.session.raw_clips} == {"q_001", "q_002", "q_003"}
+        assert {meta.question_id for meta in state.session.answers} == {"q_001", "q_002", "q_003"}
+        assert state.session.raw_clips == []  # story 13: segmented clips move into answers
         assert state.session.status is SessionStatus.COMPLETED
 
 
