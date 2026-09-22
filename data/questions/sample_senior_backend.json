@@ -1,0 +1,26 @@
+[
+  {
+    "id": "q_001",
+    "role": "senior_backend",
+    "topic": "system_design",
+    "difficulty": 3,
+    "prompt": "Design a rate limiter for a public API.",
+    "reference_points": [
+      "Chooses an algorithm (token bucket / sliding window) and justifies it",
+      "Addresses distributed state (shared store like Redis), not just single-node",
+      "Handles burst vs. sustained traffic",
+      "Defines behaviour on limit breach (reject / queue / degrade)",
+      "Names at least one trade-off (accuracy vs. cost, latency vs. correctness)"
+    ],
+    "depth_notes": "Senior answer covers distributed state and a trade-off. Junior stops at a single-node token bucket."
+  },
+  {
+    "id": "q_002",
+    "role": "senior_backend",
+    "topic": "behavioral",
+    "difficulty": 2,
+    "prompt": "Tell me about a time you disagreed with a technical decision on your team.",
+    "reference_points": [],
+    "depth_notes": "Graded on STAR structure and ownership (I vs we), not technical reference points."
+  }
+]

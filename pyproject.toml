@@ -1,0 +1,22 @@
+[project]
+name = "mockmate"
+version = "0.1.0"
+description = "Personal interview-prep tool: mock interviews with body-language and voice review."
+requires-python = ">=3.11"
+dependencies = [
+    "gradio>=4.0",
+    "faster-whisper>=1.0",   # Metal-accelerated transcription on M2
+    "librosa>=0.10",         # audio features (F0, RMS)
+    "mediapipe>=0.10",       # face/pose/hands landmarks
+    "numpy",
+    "soundfile",
+    "opencv-python",
+    # Epic 7 (later): local LLM via Ollama — no pip dep, talks over HTTP
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+train = ["scikit-learn", "torch"]  # Epic 6b only, optional
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

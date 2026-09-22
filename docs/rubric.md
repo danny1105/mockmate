@@ -1,0 +1,166 @@
+# Interview Scoring Rubric
+
+**Target level:** Senior Backend Engineer (change `TARGET_LEVEL` in one place; every band is written relative to this bar)
+
+This rubric is the single source of truth for scoring. The heuristic engine, the trained
+classifier, and the LLM persona review all read from it. Do not hardcode thresholds elsewhere —
+reference this file.
+
+---
+
+## How it works
+
+```
+raw signals  ──►  competency score (1–4)  ──►  persona-voiced review
+(perception)      (this rubric maps them)      (templated v1, LLM v2)
+```
+
+- **Perception signals** = the free, no-LLM outputs (MediaPipe, Whisper, librosa).
+- **Content signals** = derived from the transcript. Heuristics do a weak job here; the LLM
+  (Epic 7) does the real work. Marked **[content]** below.
+- Every competency produces: a **score 1–4** and the **evidence** that justified it.
+
+## The 1–4 scale (hiring-committee style)
+
+| Score | Label | Meaning |
+|---|---|---|
+| 1 | Strong no | Below bar; would block the hire on this dimension |
+| 2 | No / mixed | Some signal but not at the target level |
+| 3 | Yes | Meets the bar for the target level |
+| 4 | Strong yes | Clearly above bar; a highlight of the interview |
+
+---
+
+## Competency 1 — Presence / Confidence
+*Fed by perception signals only. Free to compute.*
+
+**Signals:** eye-contact %, posture angle, fidget/gesture variance, vocal energy (RMS), pause length.
+
+| Score | What it looks like |
+|---|---|
+| 1 | Eye contact <30%; slumped/collapsing posture; high fidget; flat, low energy throughout |
+| 2 | Eye contact 30–55%; inconsistent posture; noticeable fidgeting or energy drop in 2nd half |
+| 3 | Eye contact 55–75%; upright, stable posture; energy steady; minor nerves only |
+| 4 | Eye contact >75%; open, composed posture; controlled gestures; consistent energy |
+
+**Default thresholds (tune against your own test footage):**
+- `eye_contact_target = 0.60`
+- `posture_angle_ok = within ±15° of upright`
+- `fidget_variance_max = TUNE` (calibrate on baseline clips)
+- `energy_dropoff_flag = 2nd-half RMS < 0.7 × 1st-half RMS`
+
+---
+
+## Competency 2 — Communication Clarity
+*Fed by perception signals (delivery). Free to compute.*
+
+**Signals:** WPM, filler rate, long silences, run-on vs. structured pacing.
+
+| Score | What it looks like |
+|---|---|
+| 1 | WPM <90 or >190; >12 fillers/min; frequent silences >4s; rambling |
+| 2 | WPM 90–110 or 170–190; 6–12 fillers/min; occasional long silences |
+| 3 | WPM 110–170; 3–6 fillers/min; pauses purposeful, not stalling |
+| 4 | WPM 120–160; <3 fillers/min; crisp, well-paced, easy to follow |
+
+**Default thresholds:**
+- `wpm_ideal = (120, 160)`
+- `filler_per_min_target = 5`  (below = good)
+- `silence_flag_seconds = 3.0`
+
+---
+
+## Competency 3 — Technical Depth  **[content]**
+*Transcript only. Heuristics are weak here — this is the LLM's primary job in Epic 7.*
+
+**Signals:** specificity of technical claims, correctness, depth of reasoning, awareness of trade-offs.
+
+| Score | What it looks like |
+|---|---|
+| 1 | Vague or incorrect; buzzwords without substance; no depth when probed |
+| 2 | Surface-level correct; stops at the obvious; little on trade-offs |
+| 3 | Correct and reasonably deep; explains *why*, not just *what*; some trade-offs |
+| 4 | Deep and precise; discusses alternatives, failure modes, and trade-offs unprompted |
+
+**v1 heuristic proxy (rough, flag-only):** count of concrete technical nouns / named tools /
+numbers vs. total words. Low ratio → flag "may lack specifics." Do **not** treat this as a real score.
+
+---
+
+## Competency 4 — Structure / Problem-Solving  **[content]**
+*Transcript only. LLM in Epic 7.*
+
+**Signals:** STAR adherence (Situation, Task, Action, Result), logical ordering, does the answer
+actually reach a conclusion.
+
+| Score | What it looks like |
+|---|---|
+| 1 | No structure; jumps around; never lands a conclusion |
+| 2 | Partial structure; missing Result or Action; needs prompting to organize |
+| 3 | Clear structure; follows a recognizable arc; reaches a conclusion |
+| 4 | Tight structure; frames the problem, reasons stepwise, states outcome and learning |
+
+**v1 heuristic proxy:** detect presence of situation/action/result cue phrases. Flag missing
+components. Again a flag, not a score.
+
+---
+
+## Competency 5 — Ownership / Seniority Signals  **[content]**
+*Transcript only. LLM in Epic 7.*
+
+**Signals:** "I" vs "we" ratio, concrete decisions the candidate personally drove, scope/impact,
+discussion of trade-offs and consequences.
+
+| Score | What it looks like |
+|---|---|
+| 1 | All "we"; can't identify what the candidate did; no decisions owned |
+| 2 | Mostly "we"; vague on personal contribution; describes tasks not decisions |
+| 3 | Clear personal ownership of specific decisions; some scope/impact stated |
+| 4 | Drove key decisions; articulates impact, trade-offs, and what they'd change |
+
+**v1 heuristic proxy:** first-person-singular vs. first-person-plural ratio on the transcript.
+Very low ratio → flag "stayed at the team level."
+
+---
+
+## Rolling up to an overall recommendation
+
+Weighted average, then map to a recommendation. Weights are tunable per role.
+
+| Competency | Default weight | Source |
+|---|---|---|
+| Presence / Confidence | 0.15 | perception |
+| Communication Clarity | 0.20 | perception |
+| Technical Depth | 0.30 | content (LLM) |
+| Structure / Problem-Solving | 0.20 | content (LLM) |
+| Ownership / Seniority | 0.15 | content (LLM) |
+
+**Overall band (weighted score):**
+- `< 1.75` → Strong no hire
+- `1.75–2.49` → No hire
+- `2.50–3.24` → Hire
+- `≥ 3.25` → Strong hire
+
+> Note: with the free/no-LLM path, only Presence and Communication are truly scored (0.35 of the
+> weight). The content competencies stay as *flags* until the LLM layer lands in Epic 7. Report an
+> honest "delivery-only score" in v1 rather than faking the content scores.
+
+---
+
+## Output contract (what the scoring engine must emit per answer)
+
+```json
+{
+  "competencies": {
+    "presence":      { "score": 2, "evidence": ["eye contact 41% (<60% target)", "3 pauses >4s", "energy dropped 2nd half"] },
+    "communication": { "score": 3, "evidence": ["WPM 138", "4.1 fillers/min"] },
+    "technical_depth":  { "score": null, "flags": ["low specific-term ratio"], "note": "LLM required" },
+    "structure":        { "score": null, "flags": ["no clear Result"], "note": "LLM required" },
+    "ownership":        { "score": null, "flags": ["we/I ratio high"], "note": "LLM required" }
+  },
+  "overall": { "delivery_score": 2.6, "full_score": null, "recommendation": "delivery-only" }
+}
+```
+
+The LLM persona review (Epic 7) receives this exact object plus the transcript, fills the `null`
+content scores, and writes the hiring-manager-voiced narrative — using this evidence, not inventing new facts.

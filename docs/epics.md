@@ -1,0 +1,105 @@
+# MockMate — Epics & Stories
+
+Ordered so each epic unblocks the next: working skeleton → capture → perception (free) →
+heuristic scoring (free) → LLM layer (later). Free/no-LLM path is the default; the LLM is an
+upgrade + validation layer, not a dependency.
+
+**How to use with OpenCode:** implement one story per session. Prompt shape:
+> "Read docs/epics.md. Implement Epic N, Story X: <name>. Follow AGENTS.md. Plan first."
+
+---
+
+## Epic 1 — Foundation
+*Skeleton to build on. Single local user, no auth.*
+
+1. Project setup — `pyproject.toml`, venv, deps, `app.py` Gradio hello-world
+2. Data model — JSON schemas for questions, sessions, per-answer results
+3. App shell — Gradio tabs: Interview / Results, basic navigation
+4. Local storage layout — `data/recordings/` per-session folders, `.gitignore`
+5. Config — `.env` for model paths, Ollama host, fps, thresholds file location
+
+## Epic 2 — Interview Session Flow (static)
+*Run a full mock interview with canned questions — no AI yet. First demoable slice.*
+
+6. Question bank — JSON with `reference_points` + `depth_notes` (see AGENTS.md schema); seed a few roles/topics
+7. Start-interview flow — pick role/type → session created
+8. Question presentation UI — show question, countdown timer, next/skip
+9. Session state machine — start → in-progress → complete; records answer boundaries
+10. Basic post-session summary — questions answered, duration
+
+**← MVP: a clickable interview with no analysis.**
+
+## Epic 3 — Capture & Segmentation
+*Record the candidate, split by answer. Required before analysis.*
+
+11. Camera/mic pre-flight — device check screen (Gradio webcam)
+12. Record video+audio during each answer
+13. **Per-answer segmentation** — save each answer as its own audio+video segment (the processing unit)
+14. Playback of own recorded segments
+
+## Epic 4 — Voice Analysis (free, no LLM)
+*Pre-trained perception + heuristics. Runs per-answer segment.*
+
+15. faster-whisper transcription — text + word timestamps (Metal on M2)
+16. Pace / WPM from timestamps
+17. Filler-word detection — keyword list on transcript
+18. Pause & silence analysis — gaps between word timestamps + VAD
+19. Pitch / energy features — librosa F0, RMS
+20. Heuristic voice scoring — thresholds from `docs/rubric.md`
+21. Surface per-answer voice metrics in results
+
+## Epic 5 — Body Language Analysis (free, no LLM)
+*Consume pre-trained MediaPipe outputs. Sample at 5 fps.*
+
+22. MediaPipe landmark extraction per sampled frame (face/pose/hands)
+23. Eye-contact estimate — gaze/head direction → % looking at camera
+24. Posture metric — shoulder/spine angle from pose landmarks
+25. Gesture/fidget metric — hand movement variance over time
+26. Expression signal — OpenFace Action Units (optional)
+27. Heuristic body scoring — thresholds from `docs/rubric.md`
+28. Surface per-answer body metrics in results
+
+## Epic 6 — Scoring: Your Model First
+
+### 6a — Heuristic engine (do first, $0)
+29. Rubric loader — `scoring/rubric.py` reads thresholds/weights from `docs/rubric.md`
+30. Perception → competency scores (Presence, Communication) with evidence
+31. Content **flags** (not scores) for Technical/Structure/Ownership — see rubric proxies
+32. Aggregation — per-answer → competency rollup; honest `delivery_score`
+33. Templated hiring-manager feedback keyed to score bands
+
+**← Complete, free, working product (delivery-only scoring).**
+
+### 6b — Trained classifier (optional, still free)
+34. Data prep from public datasets (RAVDESS, CREMA-D, FER2013) — features → labels
+35. Train small classifier (SVM / small NN) on Colab/Kaggle free GPU
+36. Use own recordings as **test/validation** footage to tune thresholds (not training data)
+37. Blend/compare classifier output vs. heuristics
+
+## Epic 7 — LLM Layer (later: validation + content scoring)
+*Small local LLM (Ollama). Brings in the content competencies + persona voice.*
+
+38. LLM client — Ollama wrapper; swappable hosted backend behind same interface
+39. Structure (STAR) + Ownership scoring — linguistic, small-model-friendly
+40. **Reference-anchored depth grading** — grade Technical Depth by coverage of `reference_points`; forbid using knowledge beyond them
+41. Persona review — feed transcript + competency scores + evidence; write hiring-manager-voiced narrative using that evidence, not new facts
+42. LLM-as-checker — independent re-score, diff against heuristic scores (calibration)
+43. Results A/B view — your model's score vs. LLM's score side by side
+
+## Epic 8 — Reporting & Progress
+44. Full report view — per-question breakdown, clips, metrics, narrative
+45. Interview history list
+46. Progress trends across sessions
+47. Export report (PDF)
+
+## Epic 9 — Adaptive Interviewer (stretch)
+48. LLM-driven follow-up questions from answers
+49. Role/JD-tailored question generation
+50. Difficulty adaptation based on performance
+
+---
+
+### Sequencing notes
+- Epics 4 and 5 are independent — parallelize if you want, but voice first (lower risk).
+- Stop after 6a for a genuinely usable free tool. Everything past it is upgrade/validation.
+- Story 42 is the point of the whole design: use the LLM to *check* your own scoring before trusting it.
