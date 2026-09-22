@@ -1,22 +1,30 @@
-"""Epic 1 / Story 3 + Epic 2 / Story 10: the app shell's two top-level tabs.
+"""Epic 1 / Story 3 + Epic 2 / Story 10 + Epic 3 / Story 14b: the app shell's tabs.
 
 Navigation is Gradio's native tab bar; no programmatic routing exists yet.
 The Interview tab's contents (role picker, question card, countdown timer,
 next/skip — Epic 2 / Story 8) live in ``mockmate.ui.interview_panel``; the
-Results body (Story 10's post-session summary or its empty state) lives in
-``mockmate.ui.results_panel``. This module stays the shell: it owns the Tab
-wrappers, labels, and the wiring between the injected live
-:class:`~mockmate.ui.interview_panel.InterviewUIState` and both panels —
-the Results body re-renders from the shared session every time its tab is
-selected. Scored results views arrive in Epic 8.
+Results body (Story 10's post-session summary, Story 14b's playback of the
+recorded segments) lives in ``mockmate.ui.results_panel``. This module stays
+the shell: it owns the Tab wrappers, labels, and the wiring between the
+injected live :class:`~mockmate.ui.interview_panel.InterviewUIState` and both
+panels — the Results body re-renders from the shared session every time its
+tab is selected, and picking an answer in the playback selector loads that
+segment's audio/video into the players. Scored results views arrive in Epic 8.
 """
 
 from __future__ import annotations
 
 import gradio as gr
 
+from mockmate.interview.questions import QuestionBank
 from mockmate.ui.interview_panel import InterviewUIState, interview_panel
-from mockmate.ui.results_panel import results_markdown, results_panel
+from mockmate.ui.results_panel import (
+    answer_choices,
+    playback_view,
+    results_markdown,
+    results_panel,
+    to_playback_outputs,
+)
 
 INTERVIEW_LABEL = "Interview"
 RESULTS_LABEL = "Results"
@@ -30,14 +38,30 @@ def interview_tab(state: InterviewUIState) -> gr.Tab:
     return tab
 
 
-def results_tab(state: InterviewUIState) -> gr.Tab:
-    """Results landing panel — empty state until a session completes (Story 10)."""
+def results_tab(state: InterviewUIState, bank: QuestionBank | None = None) -> gr.Tab:
+    """Results panel — summary + segment playback once a session completes (Stories 10, 14b).
+
+    ``bank`` defaults to the on-disk question bank (loaded once) so the
+    playback selector can label each answer with its prompt.
+    """
+    bank = bank or QuestionBank.load_from_dir()
     with gr.Tab(RESULTS_LABEL, id=RESULTS_LABEL) as tab:
         gr.Markdown("# Results")
-        body = results_panel()
-        tab.select(
-            lambda: results_markdown(state.session),
-            inputs=None,
-            outputs=[body],
-        )
+        panel = results_panel()
+
+        def on_select() -> tuple:
+            """Re-render the summary and load playback for the default answer."""
+            choices, value = answer_choices(state.session, bank)
+            view = playback_view(state.session, value, bank)
+            return (
+                results_markdown(state.session),
+                gr.update(choices=choices, value=value),
+                *to_playback_outputs(view),
+            )
+
+        def on_pick(index: int | None) -> tuple:
+            return to_playback_outputs(playback_view(state.session, index, bank))
+
+        tab.select(on_select, inputs=None, outputs=list(panel.outputs))
+        panel.selector.change(on_pick, inputs=panel.selector, outputs=list(panel.playback_outputs))
     return tab
