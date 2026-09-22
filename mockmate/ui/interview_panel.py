@@ -14,12 +14,14 @@ at the state-machine level — both advance; recording behaviour that would
 distinguish them is Epic 3.
 
 The one live :class:`~mockmate.models.Session` is held in memory in an
-:class:`InterviewUIState` owned by ``interview_panel()`` — single local user,
-so a single in-process holder is the honest model (Epic 2 overview).
+:class:`InterviewUIState`. Since Story 10 the shell (``mockmate.ui.tabs``)
+creates that state and injects it into this panel *and* the Results panel,
+so both tabs read the same session — single local user, so a single
+in-process holder is the honest model (Epic 2 overview).
 
-Deliberately out of scope (Epic 3 / Story 10): answer-boundary media
-recording and segmentation, timer auto-advance (the countdown just floors at
-00:00), and the post-session summary that will fill the completion card.
+Deliberately out of scope (Epic 3): answer-boundary media recording and
+segmentation, and timer auto-advance (the countdown just floors at 00:00).
+The post-session summary itself lives in ``mockmate.ui.results_panel``.
 
 Flow handlers take the state object as a parameter (never a module global),
 so the whole start → advance → tick sequence is unit-testable without
@@ -160,13 +162,14 @@ def to_outputs(view: QuestionView) -> tuple:
     )
 
 
-def interview_panel() -> None:
+def interview_panel(state: InterviewUIState) -> None:
     """Fill the Interview tab: role picker, start, question card, timer, next/skip.
 
-    Must be called inside a ``gr.Blocks`` context (the shell's ``gr.Tab``).
+    ``state`` is the shell's shared :class:`InterviewUIState` (Story 10) — the
+    same instance the Results tab reads. Must be called inside a ``gr.Blocks``
+    context (the shell's ``gr.Tab``).
     """
     bank = QuestionBank.load_from_dir()
-    state = InterviewUIState()
     initial = render(state, bank)
     roles = bank.roles()
 

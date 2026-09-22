@@ -27,6 +27,7 @@ from mockmate.ui.interview_panel import (
     start_interview,
     tick,
 )
+from mockmate.ui.results_panel import EMPTY_RESULTS, results_markdown
 from mockmate.ui.tabs import interview_tab
 
 
@@ -186,8 +187,23 @@ class TestTick:
         assert state.seconds_left == QUESTION_SECONDS
 
 
+class TestResultsAfterFlow:
+    """Story 10: the Results body follows the live session through the flow."""
+
+    def test_empty_until_completed_then_summary(self, state, bank):
+        assert results_markdown(state.session) == EMPTY_RESULTS
+        start_interview(state, "senior_backend", bank)
+        assert results_markdown(state.session) == EMPTY_RESULTS  # in progress
+        for _ in range(3):
+            advance_question(state)
+        md = results_markdown(state.session)
+        assert "**Role:** senior_backend" in md
+        assert "**Questions answered:** 3" in md
+        assert "**Total duration:**" in md
+
+
 class TestPanelBuild:
     def test_interview_tab_builds_with_controls(self):
         with gr.Blocks():
-            tab = interview_tab()
+            tab = interview_tab(InterviewUIState())
         assert isinstance(tab, gr.Tab)
