@@ -60,6 +60,26 @@ def answer_media_paths(
     return session / f"{answer}{AUDIO_SUFFIX}", session / f"{answer}{VIDEO_SUFFIX}"
 
 
+def answer_raw_path(
+    session_id: str,
+    answer_id: str,
+    *,
+    suffix: str,
+    root: Path | None = None,
+) -> Path:
+    """Fallback destination for an unconverted clip kept in its raw format.
+
+    Story 13 uses this when ffmpeg is unavailable/failed: the raw clip is
+    copied here unchanged (``<answer_id><suffix>``) and the segment is flagged
+    ``converted=False``. ``suffix`` is the raw file's own extension (e.g.
+    ``.webm``), validated as a single path component.
+    """
+    session = session_dir(session_id, root=root)
+    answer = _safe_component(answer_id, "answer")
+    marked = _safe_component(suffix, "suffix")
+    return session / f"{answer}{marked}"
+
+
 def answer_meta(
     session: Session,
     *,
@@ -67,6 +87,8 @@ def answer_meta(
     question_id: str,
     start_ts: float,
     end_ts: float,
+    converted: bool = True,
+    format_note: str | None = None,
     root: Path | None = None,
 ) -> AnswerMeta:
     """Create the session folder and return a frozen ``AnswerMeta`` with resolved paths.
@@ -84,4 +106,6 @@ def answer_meta(
         end_ts=end_ts,
         audio_path=str(audio_path),
         video_path=str(video_path),
+        converted=converted,
+        format_note=format_note,
     )

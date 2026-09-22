@@ -82,7 +82,12 @@ class RawClip(BaseModel):
 
 
 class AnswerMeta(BaseModel):
-    """Boundaries + media paths of one answer segment — the analysis unit."""
+    """Boundaries + media paths of one answer segment — the analysis unit.
+
+    ``converted`` / ``format_note`` flag segments Story 13 couldn't normalize
+    (ffmpeg missing or failed): then the raw clip is kept unchanged and both
+    paths point at it, so later stages know the media is not ``.wav``/``.mp4``.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -92,6 +97,14 @@ class AnswerMeta(BaseModel):
     end_ts: float
     audio_path: str
     video_path: str
+    converted: bool = Field(
+        default=True,
+        description="False when ffmpeg was unavailable/failed and the raw format was kept",
+    )
+    format_note: str | None = Field(
+        default=None,
+        description="why the segment is not normalized, e.g. 'ffmpeg not found'",
+    )
 
     @model_validator(mode="after")
     def _end_not_before_start(self) -> AnswerMeta:

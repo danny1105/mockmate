@@ -45,11 +45,13 @@ this module only fills the panel inside the caller's Blocks context.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import gradio as gr
 
 from mockmate.capture.preflight import DeviceCheck, DeviceState, check_audio_path, check_video
 from mockmate.capture.recorder import begin_recording, current_question_clip, end_recording
+from mockmate.capture.segmenter import segment_current_answer
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
@@ -88,6 +90,7 @@ class InterviewUIState:
     seconds_left: int = QUESTION_SECONDS
     camera_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
     mic_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
+    recordings_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -204,8 +207,14 @@ def advance_question(state: InterviewUIState) -> None:
 
     Calls Story 9's ``advance_answer`` — an in-progress session either moves
     its logical boundary to the next question or transitions to ``COMPLETED``
-    when it was the last one. Next and Skip are identical here; only the
-    recording behaviour in Epic 3 will tell them apart.
+    when it was the last one. Next and Skip are identical here; the recording
+    behaviour in Epic 3 tells them apart on the recording front.
+
+    Epic 3 / Story 13: advancing is the answer boundary, so the current
+    question's clip (if any) is segmented first — converted to ``.wav``+``.mp4``
+    and appended to ``session.answers`` via ``capture.segmenter``. The re-encode
+    runs synchronously in the click handler (a short local clip takes ~1s on
+    M2); making it non-blocking is an Epic 4+ async concern.
 
     No-op unless a session is in progress (never raises — the state machine's
     errors surface only in domain-level misuse, unit-tested in ``session.py``).
@@ -213,6 +222,7 @@ def advance_question(state: InterviewUIState) -> None:
     session = state.session
     if session is None or session.status is not SessionStatus.IN_PROGRESS:
         return
+    segment_current_answer(session, root=state.recordings_root)
     advance_answer(session)
     if session.status is SessionStatus.IN_PROGRESS:
         state.index += 1
