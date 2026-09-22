@@ -3,6 +3,11 @@
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
 without a Blocks context; one build test covers the panel component wiring.
+"""Epic 2 / Story 10 + Epic 3 / Story 14a: Results tab rendering tests.
+
+``results_markdown`` is pure, so empty vs. in-progress vs. completed and the
+per-answer duration listing are tested without a Blocks context; one build
+test covers the panel component.
 """
 
 from datetime import datetime
@@ -39,6 +44,16 @@ def bank() -> QuestionBank:
     return QuestionBank(questions=(question("q_001", "Design a rate limiter."),))
 
 
+from mockmate.interview.summary import summarize
+from mockmate.models import AnswerMeta, Session, SessionStatus
+from mockmate.ui.results_panel import (
+    EMPTY_RESULTS,
+    results_markdown,
+    results_panel,
+    summary_markdown,
+)
+
+
 def answers(*pairs: tuple[str, float, float]) -> list[AnswerMeta]:
     """Build one ``AnswerMeta`` per ``(question_id, start_ts, end_ts)`` triple."""
     return [
@@ -62,6 +77,7 @@ def session(status: SessionStatus, **overrides) -> Session:
         status=status,
         started_at=datetime(2026, 1, 1, 10, 0, 0),
         completed_at=datetime(2026, 1, 1, 10, 12, 34),
+        answers=answers(("q_001", 0.0, 75.0), ("q_002", 80.0, 240.0)),
     )
     base.update(overrides)
     return Session(**base)
@@ -92,12 +108,18 @@ class TestResultsMarkdown:
         assert md != EMPTY_RESULTS
         assert "Session summary" in md
         assert "**Role:** senior_backend" in md
-        assert "**Questions answered:** 3" in md
+        assert "**Questions answered:** 2" in md
         assert "**Total duration:** 12:34" in md
 
     def test_completed_session_without_timestamps_shows_placeholder_duration(self):
         md = results_markdown(session(SessionStatus.COMPLETED, started_at=None, completed_at=None))
         assert "**Total duration:** —" in md
+
+    def test_completed_session_lists_answers_with_durations(self):
+        md = summary_markdown(summarize(session(SessionStatus.COMPLETED)))
+        assert "**Recorded answers:**" in md
+        assert "1. q_001 — 1:15" in md
+        assert "2. q_002 — 2:40" in md
 
 
 class TestAnswerChoices:

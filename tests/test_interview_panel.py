@@ -244,11 +244,22 @@ class TestResultsAfterFlow:
         start_interview(state, "senior_backend", bank)
         assert results_markdown(state.session) == EMPTY_RESULTS  # in progress
         for _ in range(3):
+            record_current_answer(state)
             advance_question(state)
         md = results_markdown(state.session)
         assert "**Role:** senior_backend" in md
         assert "**Questions answered:** 3" in md
         assert "**Total duration:**" in md
+
+    def test_skipped_answers_are_not_counted(self, state, bank):
+        """Story 14a: the summary counts recorded segments, not questions traversed."""
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            advance_question(state)  # Skip — nothing recorded or segmented
+        md = results_markdown(state.session)
+        assert "**Role:** senior_backend" in md
+        assert "**Questions answered:** 0" in md
+        assert "**Recorded answers:**" not in md
 
 
 class TestPanelBuild:

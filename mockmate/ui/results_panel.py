@@ -17,6 +17,20 @@ Formatting and view logic are pure (``Session`` in, plain strings out) so the
 empty vs. completed branches and the ``converted`` fallback are unit-tested
 without a Blocks context; ``results_panel`` only creates the components the
 shell wires up.
+"""Epic 2 / Story 10 + Epic 3 / Story 14a: the Results tab's post-session summary.
+
+Replaces the Epic 1 "no results yet" placeholder once a session reaches
+``COMPLETED``: role, questions answered, total duration, and one row per
+recorded answer, rolled up by ``mockmate.interview.summary``. Story 14a
+surfaces each segment's duration in the summary. Formatting lives here
+(Gradio/Markdown); the count-and-duration logic stays in the domain module.
+An absent or still-in-progress session keeps the empty state — no scoring,
+metrics, or review before Epics 4–7 exist. The playback players for these
+segments arrive in Story 14b.
+
+``results_markdown`` is pure (``Session`` in, string out) so the empty vs.
+completed branches are unit-tested without a Blocks context; the panel
+builder only creates the component the shell wires up.
 """
 
 from __future__ import annotations
@@ -74,12 +88,20 @@ def summary_markdown(summary: SessionSummary) -> str:
     duration = (
         "—" if summary.duration_seconds is None else format_duration(summary.duration_seconds)
     )
-    return (
-        "### Session summary\n\n"
-        f"- **Role:** {summary.role}\n"
-        f"- **Questions answered:** {summary.questions_answered}\n"
-        f"- **Total duration:** {duration}"
-    )
+    lines = [
+        "### Session summary",
+        f"- **Role:** {summary.role}",
+        f"- **Questions answered:** {summary.questions_answered}",
+        f"- **Total duration:** {duration}",
+    ]
+    if summary.segments:
+        lines.append("")
+        lines.append("**Recorded answers:**")
+        for i, segment in enumerate(summary.segments, start=1):
+            lines.append(
+                f"{i}. {segment.question_id} — {format_duration(segment.duration_seconds)}"
+            )
+    return "\n".join(lines)
 
 
 def results_markdown(session: Session | None) -> str:

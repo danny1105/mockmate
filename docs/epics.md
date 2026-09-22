@@ -39,6 +39,9 @@ upgrade + validation layer, not a dependency.
 13. **Per-answer segmentation** — save each answer as its own audio+video segment (the processing unit)
     - Split: 13a ffmpeg conversion seam (`capture/convert.py`); 13b segmentation wiring (`capture/segmenter.py`, model/storage, panel trigger).
 14. Playback of own recorded segments
+    - Split (over 400-line PR cap): 14a per-answer durations + real recorded-answer
+      count in the summary; 14b playback UI — dropdown + `gr.Audio`/`gr.Video`
+      players wired from `session.answers` (incl. the `converted=False` raw fallback).
 
 ## Epic 4 — Voice Analysis (free, no LLM)
 *Pre-trained perception + heuristics. Runs per-answer segment.*
