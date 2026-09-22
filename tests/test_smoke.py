@@ -6,7 +6,8 @@ def test_package_imports():
 
 
 def test_sample_questions_valid():
-    import json, pathlib
+    import json
+    import pathlib
     p = pathlib.Path("data/questions/sample_senior_backend.json")
     data = json.loads(p.read_text())
     assert isinstance(data, list) and data
