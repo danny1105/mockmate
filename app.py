@@ -3,12 +3,16 @@ Run:  python app.py"""
 
 import gradio as gr
 
+from mockmate.ui.tabs import interview_tab, results_tab
+
 
 def build_app() -> gr.Blocks:
     """Construct the MockMate UI without launching it (kept separate for tests)."""
     with gr.Blocks(title="MockMate") as demo:
-        gr.Markdown("# MockMate\nPersonal interview-prep tool — coming soon.")
-        gr.Textbox(label="Placeholder", placeholder="Interview UI arrives in Epic 1 / Story 3.")
+        gr.Markdown("# MockMate\nPersonal interview-prep tool.")
+        with gr.Tabs():
+            interview_tab()
+            results_tab()
     return demo
 
 
