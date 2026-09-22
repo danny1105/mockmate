@@ -24,6 +24,7 @@ class TestDefaults:
         assert s.ollama_host == "http://localhost:11434"
         assert s.ollama_model == "qwen2.5:7b"
         assert s.recordings_root == Path("data/recordings")
+        assert s.questions_root == Path("data/questions")
 
     def test_settings_are_frozen(self):
         s = load_settings(env={})
@@ -43,6 +44,7 @@ class TestEnvOverrides:
             ("OLLAMA_HOST", "http://gpu:11434", "ollama_host", "http://gpu:11434"),
             ("OLLAMA_MODEL", "llama3:8b", "ollama_model", "llama3:8b"),
             ("RECORDINGS_ROOT", "/tmp/rec", "recordings_root", Path("/tmp/rec")),
+            ("QUESTIONS_ROOT", "/tmp/questions", "questions_root", Path("/tmp/questions")),
         ],
     )
     def test_each_env_var_overrides_default(self, key, value, attr, expected):

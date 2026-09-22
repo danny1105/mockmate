@@ -48,6 +48,9 @@ class Settings(BaseModel):
     # Storage (Story 4)
     recordings_root: Path = Path("data/recordings")
 
+    # Question bank (Story 6)
+    questions_root: Path = Path("data/questions")
+
 
 _ENV_FIELDS: tuple[str, ...] = (
     "whisper_model",
@@ -58,6 +61,7 @@ _ENV_FIELDS: tuple[str, ...] = (
     "ollama_host",
     "ollama_model",
     "recordings_root",
+    "questions_root",
 )
 
 
