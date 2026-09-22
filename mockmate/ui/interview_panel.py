@@ -1,18 +1,25 @@
-"""Epic 2 / Story 8: question-presentation UI for the Interview tab.
+"""Epic 2 / Story 8 + Story 9: question-presentation UI for the Interview tab.
 
 Replaces the Epic 1 placeholder with the first demoable interview slice:
 pick a role from the :class:`~mockmate.interview.questions.QuestionBank`,
 start a session (Story 7's ``start_session``), show the current question
 with a per-question countdown, and move through the questions with next/skip.
 
+Story 9 wires the state machine (``mockmate.interview.session``) onto those
+handlers: starting the interview opens the first answer (``STARTED →
+IN_PROGRESS``, ``started_at`` stamped), and advancing past the last question
+completes the session (``IN_PROGRESS → COMPLETED``, ``completed_at`` stamped)
+which swaps the card for a completion placeholder. Next and Skip are identical
+at the state-machine level — both advance; recording behaviour that would
+distinguish them is Epic 3.
+
 The one live :class:`~mockmate.models.Session` is held in memory in an
 :class:`InterviewUIState` owned by ``interview_panel()`` — single local user,
 so a single in-process holder is the honest model (Epic 2 overview).
 
-Deliberately out of scope (Story 9 / Epic 3): state-machine transitions and
-completion, answer-boundary recording, timer auto-advance. Handlers here only
-advance the *displayed* question; the countdown stops at 00:00, and next/skip
-behave identically until Story 9 gives them distinct recording effects.
+Deliberately out of scope (Epic 3 / Story 10): answer-boundary media
+recording and segmentation, timer auto-advance (the countdown just floors at
+00:00), and the post-session summary that will fill the completion card.
 
 Flow handlers take the state object as a parameter (never a module global),
 so the whole start → advance → tick sequence is unit-testable without
@@ -28,8 +35,8 @@ from dataclasses import dataclass
 import gradio as gr
 
 from mockmate.interview.questions import QuestionBank
-from mockmate.interview.session import start_session
-from mockmate.models import Session
+from mockmate.interview.session import advance_answer, begin_answer, start_session
+from mockmate.models import Session, SessionStatus
 
 # Per-question countdown. Presentation-only (not a scoring threshold, so not
 # rubric territory); easy to make configurable later if wanted.
@@ -38,6 +45,8 @@ QUESTION_SECONDS = 120
 EMPTY_PROMPT = "_Pick a role above and press **Start interview** to begin._"
 EMPTY_PROGRESS = "—"
 EMPTY_COUNTDOWN = "**Time left:** —"
+COMPLETE_PROMPT = "### Interview complete\n\n_Start a new interview to run another._"
+COMPLETE_PROGRESS = "**Interview complete**"
 
 
 @dataclass
@@ -76,38 +85,58 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
             can_advance=False,
             timer_running=False,
         )
-    question = bank.get(state.session.question_ids[state.index])
-    total = len(state.session.question_ids)
+    session = state.session
+    if session.status is SessionStatus.COMPLETED:
+        return QuestionView(
+            prompt=COMPLETE_PROMPT,
+            progress=COMPLETE_PROGRESS,
+            countdown=EMPTY_COUNTDOWN,
+            can_advance=False,
+            timer_running=False,
+        )
+    question = bank.get(session.question_ids[state.index])
+    total = len(session.question_ids)
     return QuestionView(
         prompt=(
             f"### {question.prompt}\n\n_({question.topic}, difficulty {question.difficulty}/5)_"
         ),
         progress=f"**Question {state.index + 1} of {total}**",
         countdown=f"**Time left:** {format_time(state.seconds_left)}",
-        can_advance=state.index < total - 1,
+        can_advance=True,
         timer_running=state.seconds_left > 0,
     )
 
 
 def start_interview(state: InterviewUIState, role: str, bank: QuestionBank) -> None:
-    """Create the live session for ``role`` (Story 7) and reset card + timer.
+    """Create the live session for ``role`` and open the first answer.
 
-    Raises ``ValueError`` for a role with no questions — ``start_session``
-    owns that guard. Status stays ``STARTED``: Story 9 owns transitions.
+    Starting the interview begins the first answer (Story 7's ``start_session``
+    + Story 9's ``begin_answer``): the session moves ``STARTED → IN_PROGRESS``
+    and ``started_at`` is stamped. Raises ``ValueError`` for a role with no
+    questions — ``start_session`` owns that guard.
     """
     state.session = start_session(role, bank)
+    begin_answer(state.session)
     state.index = 0
     state.seconds_left = QUESTION_SECONDS
 
 
 def advance_question(state: InterviewUIState) -> None:
-    """Move the display to the next question; clamp on the last one.
+    """Finish the current answer: open the next question or complete the session.
 
-    No completion, no status change, no recording — Story 9 owns those.
+    Calls Story 9's ``advance_answer`` — an in-progress session either moves
+    its logical boundary to the next question or transitions to ``COMPLETED``
+    when it was the last one. Next and Skip are identical here; only the
+    recording behaviour in Epic 3 will tell them apart.
+
+    No-op unless a session is in progress (never raises — the state machine's
+    errors surface only in domain-level misuse, unit-tested in ``session.py``).
     """
-    if state.session is None:
+    session = state.session
+    if session is None or session.status is not SessionStatus.IN_PROGRESS:
         return
-    if state.index < len(state.session.question_ids) - 1:
+    advance_answer(session)
+    if session.status is SessionStatus.IN_PROGRESS:
         state.index += 1
         state.seconds_left = QUESTION_SECONDS
 

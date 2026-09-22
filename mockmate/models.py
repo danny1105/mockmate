@@ -79,6 +79,13 @@ class Session(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    current_question_id: str | None = Field(
+        default=None,
+        description=(
+            "logical answer boundary: question being answered; "
+            "None before the first answer begins and after completion"
+        ),
+    )
     answers: list[AnswerMeta] = Field(default_factory=list)
 
     def to_dict(self) -> dict:
