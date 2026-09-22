@@ -34,6 +34,8 @@ upgrade + validation layer, not a dependency.
 
 11. Camera/mic pre-flight — device check screen (Gradio webcam)
 12. Record video+audio during each answer
+    - Split: 12a recording lifecycle (`models.RawClip` + `capture/recorder.py`);
+      12b panel wiring (`ui/interview_panel.py`, Next gate on captured clip, Skip bypasses).
 13. **Per-answer segmentation** — save each answer as its own audio+video segment (the processing unit)
 14. Playback of own recorded segments
 
