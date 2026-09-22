@@ -48,6 +48,20 @@ class TestSessionDir:
             session_dir(bad_id, root=tmp_path)
 
 
+class TestConfigDrivenRoot:
+    def test_default_root_follows_recordings_root_env(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path / "from_config"))
+        from mockmate.config import get_settings
+
+        get_settings.cache_clear()
+        try:
+            path = create_session_dir("s_001")
+            assert path == tmp_path / "from_config" / "s_001"
+            assert path.is_dir()
+        finally:
+            get_settings.cache_clear()
+
+
 class TestAnswerMediaPaths:
     def test_returns_wav_and_mp4_under_session_dir(self, tmp_path: Path):
         audio, video = answer_media_paths("s_001", "a_001", root=tmp_path)

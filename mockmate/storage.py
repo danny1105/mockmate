@@ -8,7 +8,8 @@ Layout::
         <answer_id>.mp4    # video segment
 
 Pure path-resolution helpers: every function takes an injectable ``root`` (defaults to
-``RECORDINGS_ROOT``) so tests run against a temp dir. Ids are validated as single path
+``settings.recordings_root`` from ``mockmate.config``, i.e. ``RECORDINGS_ROOT`` in
+``.env``) so tests run against a temp dir. Ids are validated as single path
 components — no traversal outside the session folder.
 
 Media suffixes are constants here so a format change (or a Gradio-capture conversion,
@@ -19,11 +20,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mockmate.config import get_settings
 from mockmate.models import AnswerMeta, Session
 
-RECORDINGS_ROOT = Path("data/recordings")
 AUDIO_SUFFIX = ".wav"
 VIDEO_SUFFIX = ".mp4"
+
+
+def _resolve_root(root: Path | None) -> Path:
+    """Fall back to config when the caller does not inject a root."""
+    return get_settings().recordings_root if root is None else root
 
 
 def _safe_component(name: str, kind: str) -> str:
@@ -33,12 +39,12 @@ def _safe_component(name: str, kind: str) -> str:
     return name
 
 
-def session_dir(session_id: str, *, root: Path = RECORDINGS_ROOT) -> Path:
+def session_dir(session_id: str, *, root: Path | None = None) -> Path:
     """Resolve (without creating) the folder for one session under ``root``."""
-    return root / _safe_component(session_id, "session")
+    return _resolve_root(root) / _safe_component(session_id, "session")
 
 
-def create_session_dir(session_id: str, *, root: Path = RECORDINGS_ROOT) -> Path:
+def create_session_dir(session_id: str, *, root: Path | None = None) -> Path:
     """Create and return the session folder (idempotent)."""
     path = session_dir(session_id, root=root)
     path.mkdir(parents=True, exist_ok=True)
@@ -46,7 +52,7 @@ def create_session_dir(session_id: str, *, root: Path = RECORDINGS_ROOT) -> Path
 
 
 def answer_media_paths(
-    session_id: str, answer_id: str, *, root: Path = RECORDINGS_ROOT
+    session_id: str, answer_id: str, *, root: Path | None = None
 ) -> tuple[Path, Path]:
     """Resolve the audio and video segment paths for one answer."""
     session = session_dir(session_id, root=root)
@@ -61,7 +67,7 @@ def answer_meta(
     question_id: str,
     start_ts: float,
     end_ts: float,
-    root: Path = RECORDINGS_ROOT,
+    root: Path | None = None,
 ) -> AnswerMeta:
     """Create the session folder and return a frozen ``AnswerMeta`` with resolved paths.
 
