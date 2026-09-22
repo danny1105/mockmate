@@ -9,6 +9,7 @@ dependencies = [
     "librosa>=0.10",         # audio features (F0, RMS)
     "mediapipe>=0.10",       # face/pose/hands landmarks
     "numpy",
+    "pydantic>=2.0",      # typed data model — questions, sessions, per-answer results
     "soundfile",
     "opencv-python",
     # Epic 7 (later): local LLM via Ollama — no pip dep, talks over HTTP

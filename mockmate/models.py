@@ -1,0 +1,150 @@
+"""Epic 1 / Story 2: the data model.
+
+Typed structures for the three things the app persists:
+- :class:`Question`    — one entry from the question bank (AGENTS.md schema).
+- :class:`Session`     — one interview run + per-answer segment boundaries.
+- :class:`AnswerResult` — per-answer scoring output (rubric.md output contract).
+
+Pydantic models enforce field types and value ranges on load; ``model_dump(mode="json")``
+yields the on-disk JSON shape. ``to_dict()`` / ``from_dict()`` are the thin stable API
+surface used across epic boundaries.
+
+No rubric thresholds live here — scoring thresholds and weights belong to
+``docs/rubric.md`` and are loaded by ``scoring/rubric.py`` (Story 29).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class SessionStatus(str, Enum):
+    """Lifecycle of an interview session (Story 9 drives the transitions)."""
+
+    STARTED = "started"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+
+
+class Question(BaseModel):
+    """One question-bank entry. Schema fixed by AGENTS.md; stay strict on it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    role: str
+    topic: str
+    difficulty: int = Field(ge=1, le=5, description="1 (junior) to 5 (staff)")
+    prompt: str
+    reference_points: list[str] = Field(description="key points a strong answer covers")
+    depth_notes: str = Field(description="what separates senior from junior answers")
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Question:
+        return cls.model_validate(data)
+
+
+class AnswerMeta(BaseModel):
+    """Boundaries + media paths of one answer segment — the analysis unit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer_id: str
+    question_id: str
+    start_ts: float = Field(description="seconds within the session recording")
+    end_ts: float
+    audio_path: str
+    video_path: str
+
+    @model_validator(mode="after")
+    def _end_not_before_start(self) -> AnswerMeta:
+        if self.end_ts < self.start_ts:
+            raise ValueError("AnswerMeta.end_ts must be >= start_ts")
+        return self
+
+
+class Session(BaseModel):
+    """One interview run: the questions asked, lifecycle, and its answer segments."""
+
+    session_id: str
+    role: str
+    question_ids: list[str] = Field(default_factory=list)
+    status: SessionStatus = SessionStatus.STARTED
+    created_at: datetime = Field(default_factory=datetime.now)
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    answers: list[AnswerMeta] = Field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Session:
+        return cls.model_validate(data)
+
+
+class CompetencyScore(BaseModel):
+    """One competency's 1-4 score (None until scored) plus supporting evidence.
+
+    Content competencies (technical_depth, structure, ownership) keep ``score=None``
+    and surface ``flags`` until the LLM layer lands in Epic 7.
+    """
+
+    score: int | None = Field(default=None, ge=1, le=4)
+    evidence: list[str] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
+    note: str | None = None
+
+
+class CompetencyScores(BaseModel):
+    """The five rubric competencies. Serializes to the rubric.md contract keys."""
+
+    presence: CompetencyScore = Field(default_factory=CompetencyScore)
+    communication: CompetencyScore = Field(default_factory=CompetencyScore)
+    technical_depth: CompetencyScore = Field(default_factory=CompetencyScore)
+    structure: CompetencyScore = Field(default_factory=CompetencyScore)
+    ownership: CompetencyScore = Field(default_factory=CompetencyScore)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> CompetencyScores:
+        return cls.model_validate(data)
+
+
+class OverallScore(BaseModel):
+    """Per-answer rollup. ``delivery_score`` is real in v1; ``full_score`` needs Epic 7."""
+
+    delivery_score: float = Field(ge=1, le=4)
+    full_score: float | None = None
+    recommendation: str = "delivery-only"
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> OverallScore:
+        return cls.model_validate(data)
+
+
+class AnswerResult(BaseModel):
+    """Per-answer scoring output: the rubric.md output contract plus linkage."""
+
+    answer_id: str
+    question_id: str
+    competencies: CompetencyScores = Field(default_factory=CompetencyScores)
+    overall: OverallScore
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> AnswerResult:
+        return cls.model_validate(data)
