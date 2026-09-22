@@ -50,6 +50,37 @@ class Question(BaseModel):
         return cls.model_validate(data)
 
 
+class RawClip(BaseModel):
+    """One browser-produced clip held against an answer boundary (Story 12).
+
+    Raw means untouched: the webm/mp4 Gradio hands back from the webcam
+    recorder, not yet normalized, converted, or written to disk. Story 13's
+    ``capture/convert.py`` consumes these and produces :class:`AnswerMeta`
+    entries — this class only holds the clip against its question.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    answer_id: str
+    question_id: str
+    start_ts: float = Field(description="injectable-clock seconds when recording began")
+    end_ts: float
+    video_path: str = Field(description="raw webm/mp4; carries the audio track")
+
+    @model_validator(mode="after")
+    def _end_not_before_start(self) -> RawClip:
+        if self.end_ts < self.start_ts:
+            raise ValueError("RawClip.end_ts must be >= start_ts")
+        return self
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> RawClip:
+        return cls.model_validate(data)
+
+
 class AnswerMeta(BaseModel):
     """Boundaries + media paths of one answer segment — the analysis unit."""
 
@@ -87,6 +118,18 @@ class Session(BaseModel):
         ),
     )
     answers: list[AnswerMeta] = Field(default_factory=list)
+    raw_clips: list[RawClip] = Field(
+        default_factory=list,
+        description="Story 12: raw clips held against answer boundaries; Story 13 converts them",
+    )
+    recording_question_id: str | None = Field(
+        default=None,
+        description="boundary whose recording is active; cleared when its clip lands",
+    )
+    recording_started_ts: float | None = Field(
+        default=None,
+        description="injectable-clock seconds when the active recording began",
+    )
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")
