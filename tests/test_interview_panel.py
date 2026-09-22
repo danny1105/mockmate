@@ -11,6 +11,7 @@ from pathlib import Path
 import gradio as gr
 import pytest
 
+from mockmate.capture.recorder import begin_recording, end_recording
 from mockmate.interview.questions import QuestionBank
 from mockmate.models import SessionStatus
 from mockmate.ui.interview_panel import (
@@ -48,6 +49,12 @@ def make_bank(role: str, tmp_path: Path, n: int = 3) -> QuestionBank:
     return QuestionBank.load_from_dir(tmp_path)
 
 
+def record_current_answer(state: InterviewUIState, path: str = "/tmp/answer.webm") -> None:
+    """Simulate the webcam recorder: begin + stop one take for the current question."""
+    begin_recording(state.session)
+    end_recording(state.session, path)
+
+
 @pytest.fixture
 def bank(tmp_path: Path) -> QuestionBank:
     return make_bank("senior_backend", tmp_path)
@@ -82,8 +89,18 @@ class TestRender:
         assert "Prompt 1" in view.prompt
         assert view.progress == "**Question 1 of 3**"
         assert view.countdown == "**Time left:** 02:00"
-        assert view.can_advance is True
+        assert view.can_advance is False  # story 12: Next waits for a recorded clip
+        assert view.can_skip is True
         assert view.timer_running is True
+
+    def test_next_gated_on_captured_clip(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        assert render(state, bank).can_advance is False
+        record_current_answer(state)
+        view = render(state, bank)
+        assert view.can_advance is True
+        assert view.can_skip is True
+        assert state.session.raw_clips[0].question_id == "q_001"
 
 
 class TestStartInterview:
@@ -137,11 +154,29 @@ class TestAdvanceQuestion:
 
     def test_view_stays_interactive_until_completed(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        while state.index < 2:
+        for _ in range(2):
+            record_current_answer(state)
             advance_question(state)
         view = render(state, bank)
-        assert view.can_advance is True  # last question must be finishable
+        assert view.can_skip is True  # the last answer must still be finishable
+        assert view.can_advance is False  # ...but only once it has a clip
         assert view.progress == "**Question 3 of 3**"
+        record_current_answer(state)
+        assert render(state, bank).can_advance is True
+
+    def test_skip_advances_without_a_clip(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        advance_question(state)
+        assert state.index == 1
+        assert state.session.current_question_id == "q_002"
+
+    def test_recorded_clips_follow_the_boundary(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            record_current_answer(state)
+            advance_question(state)
+        assert {clip.question_id for clip in state.session.raw_clips} == {"q_001", "q_002", "q_003"}
+        assert state.session.status is SessionStatus.COMPLETED
 
 
 class TestCompletion:

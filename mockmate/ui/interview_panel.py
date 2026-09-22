@@ -9,9 +9,14 @@ Story 9 wires the state machine (``mockmate.interview.session``) onto those
 handlers: starting the interview opens the first answer (``STARTED →
 IN_PROGRESS``, ``started_at`` stamped), and advancing past the last question
 completes the session (``IN_PROGRESS → COMPLETED``, ``completed_at`` stamped)
-which swaps the card for a completion placeholder. Next and Skip are identical
-at the state-machine level — both advance; recording behaviour that would
-distinguish them is Epic 3.
+which swaps the card for a completion placeholder. Story 12 splits Next from
+Skip on the recording front: the candidate records each answer with a webcam
+component (raw webm/mp4 — ``WebcamOptions(mirror=False)``, no re-encode), and
+its ``start_recording`` / ``stop_recording`` events drive
+``mockmate.capture.recorder`` to hold clips against ``session.raw_clips``.
+**Next stays disabled until the current question has a captured clip** — the
+app will not advance past an unrecorded answer; Skip explicitly advances
+without recording anything.
 
 Epic 3 / Story 11 add a device pre-flight above the start row: the candidate
 records a webcam clip and a mic clip, each is verified by
@@ -25,9 +30,10 @@ creates that state and injects it into this panel *and* the Results panel,
 so both tabs read the same session — single local user, so a single
 in-process holder is the honest model (Epic 2 overview).
 
-Deliberately out of scope (Epic 3): answer-boundary media recording and
-segmentation, and timer auto-advance (the countdown just floors at 00:00).
-The post-session summary itself lives in ``mockmate.ui.results_panel``.
+Deliberately out of scope: timestamp-relative segmentation and persistence of
+the clips (Epic 3 / Story 13's ``capture/convert.py`` — Story 12 holds raw
+clips in memory only), and timer auto-advance (the countdown just floors at
+00:00). The post-session summary itself lives in ``mockmate.ui.results_panel``.
 
 Flow handlers take the state object as a parameter (never a module global),
 so the whole start → advance → tick sequence is unit-testable without
@@ -43,6 +49,7 @@ from dataclasses import dataclass
 import gradio as gr
 
 from mockmate.capture.preflight import DeviceCheck, DeviceState, check_audio_path, check_video
+from mockmate.capture.recorder import begin_recording, current_question_clip, end_recording
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
@@ -68,6 +75,9 @@ DEVICE_INSTRUCTIONS = (
 DEVICES_READY = "**Ready to start — camera and microphone check out.**"
 DEVICES_PENDING = "_Waiting: verify the camera and microphone above to enable Start._"
 
+# Answer-recording webcam (Story 12). Plain UI copy — device-sanity, not rubric.
+RECORDING_LABEL = "Answer recording — press record while answering, stop when done"
+
 
 @dataclass
 class InterviewUIState:
@@ -88,6 +98,7 @@ class QuestionView:
     progress: str
     countdown: str
     can_advance: bool
+    can_skip: bool
     timer_running: bool
 
 
@@ -108,13 +119,20 @@ def format_time(seconds: int) -> str:
 
 
 def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
-    """Pure view of the current state — the single source of display truth."""
+    """Pure view of the current state — the single source of display truth.
+
+    Story 12: ``can_advance`` (Next) is gated on a captured clip for the
+    current question — the app won't advance past an unrecorded answer;
+    ``can_skip`` stays open while in progress, because Skip explicitly records
+    nothing.
+    """
     if state.session is None:
         return QuestionView(
             prompt=EMPTY_PROMPT,
             progress=EMPTY_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
+            can_skip=False,
             timer_running=False,
         )
     session = state.session
@@ -124,6 +142,7 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
             progress=COMPLETE_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
+            can_skip=False,
             timer_running=False,
         )
     question = bank.get(session.question_ids[state.index])
@@ -134,7 +153,8 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
         ),
         progress=f"**Question {state.index + 1} of {total}**",
         countdown=f"**Time left:** {format_time(state.seconds_left)}",
-        can_advance=True,
+        can_advance=current_question_clip(session) is not None,
+        can_skip=True,
         timer_running=state.seconds_left > 0,
     )
 
@@ -213,7 +233,7 @@ def to_outputs(view: QuestionView) -> tuple:
         view.progress,
         view.countdown,
         gr.update(interactive=view.can_advance),
-        gr.update(interactive=view.can_advance),
+        gr.update(interactive=view.can_skip),
         gr.Timer(active=view.timer_running),
     )
 
@@ -264,8 +284,15 @@ def interview_panel(state: InterviewUIState) -> None:
     progress = gr.Markdown(initial.progress)
     countdown = gr.Markdown(initial.countdown)
 
+    answer_recorder = gr.Video(
+        sources=["webcam"],
+        include_audio=True,
+        webcam_options=gr.WebcamOptions(mirror=False),
+        label=RECORDING_LABEL,
+    )
+
     with gr.Row():
-        skip_button = gr.Button("Skip", interactive=initial.can_advance)
+        skip_button = gr.Button("Skip", interactive=initial.can_skip)
         next_button = gr.Button("Next", variant="primary", interactive=initial.can_advance)
 
     countdown_timer = gr.Timer(value=1, active=initial.timer_running)
@@ -294,9 +321,31 @@ def interview_panel(state: InterviewUIState) -> None:
         tick(state)
         return to_outputs(render(state, bank))
 
+    def on_recording_started() -> None:
+        """Anchor the webcam recorder to the current boundary (Story 12).
+
+        No-op outside an in-progress session (e.g. the recorder used before
+        Start or after completion) — ``begin_recording`` will still reject
+        misuse with :class:`RecordingError`.
+        """
+        if state.session is not None and state.session.status is SessionStatus.IN_PROGRESS:
+            begin_recording(state.session)
+
+    def on_recording_stopped(path: str | None) -> tuple:
+        """Hold the finished clip against its boundary, then re-render.
+
+        ``end_recording`` upserts on retake; a fresh clip re-enables Next via
+        the gated ``render`` below. No advance happens here — Next/Skip own it.
+        """
+        if path and state.session is not None and state.session.recording_question_id is not None:
+            end_recording(state.session, path)
+        return to_outputs(render(state, bank))
+
     camera.stop_recording(on_camera_stop, inputs=camera, outputs=preflight_outputs)
     mic.change(on_mic_change, inputs=mic, outputs=preflight_outputs)
     start_button.click(on_start, inputs=role_picker, outputs=outputs)
     next_button.click(on_advance, inputs=None, outputs=outputs)
     skip_button.click(on_advance, inputs=None, outputs=outputs)
     countdown_timer.tick(on_tick, inputs=None, outputs=outputs)
+    answer_recorder.start_recording(on_recording_started, inputs=None, outputs=None)
+    answer_recorder.stop_recording(on_recording_stopped, inputs=answer_recorder, outputs=outputs)
