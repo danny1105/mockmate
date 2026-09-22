@@ -1,9 +1,20 @@
 """MockMate — Gradio entrypoint (UI + interview flow).
-Run:  python app.py
-Stub — implement per docs/epics.md Epic 1 Story 1, then Epic 2/3 for the UI."""
+Run:  python app.py"""
+
+import gradio as gr
+
+
+def build_app() -> gr.Blocks:
+    """Construct the MockMate UI without launching it (kept separate for tests)."""
+    with gr.Blocks(title="MockMate") as demo:
+        gr.Markdown("# MockMate\nPersonal interview-prep tool — coming soon.")
+        gr.Textbox(label="Placeholder", placeholder="Interview UI arrives in Epic 1 / Story 3.")
+    return demo
+
 
 def main() -> None:
-    raise NotImplementedError("Implement Epic 1, Story 1: Gradio hello-world.")
+    build_app().launch()
+
 
 if __name__ == "__main__":
     main()
