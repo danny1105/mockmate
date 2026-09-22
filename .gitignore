@@ -6,3 +6,4 @@ data/recordings/
 tests/fixtures/*.mp4
 tests/fixtures/*.wav
 .DS_Store
+mockmate.egg-info/
