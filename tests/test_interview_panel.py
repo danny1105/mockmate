@@ -1,8 +1,8 @@
-"""Epic 2 / Story 8: question-presentation UI flow tests.
+"""Epic 2 / Story 8 + Story 9: question-presentation UI flow tests.
 
 Handlers take an explicit ``InterviewUIState``, so the whole
-start → advance → tick sequence is unit-tested without launching Gradio;
-one build test covers the panel's event wiring inside a Blocks context.
+start → advance → tick → complete sequence is unit-tested without launching
+Gradio; one build test covers the panel's event wiring inside a Blocks context.
 """
 
 import json
@@ -14,6 +14,8 @@ import pytest
 from mockmate.interview.questions import QuestionBank
 from mockmate.models import SessionStatus
 from mockmate.ui.interview_panel import (
+    COMPLETE_PROGRESS,
+    COMPLETE_PROMPT,
     EMPTY_COUNTDOWN,
     EMPTY_PROGRESS,
     EMPTY_PROMPT,
@@ -89,7 +91,9 @@ class TestStartInterview:
         assert state.session is not None
         assert state.session.role == "senior_backend"
         assert state.session.question_ids == ["q_001", "q_002", "q_003"]
-        assert state.session.status is SessionStatus.STARTED  # transitions = Story 9
+        assert state.session.status is SessionStatus.IN_PROGRESS  # story 9: first answer opens
+        assert state.session.started_at is not None
+        assert state.session.current_question_id == "q_001"
 
     def test_resets_index_and_countdown(self, state, bank):
         start_interview(state, "senior_backend", bank)
@@ -112,25 +116,55 @@ class TestAdvanceQuestion:
         advance_question(state)
         assert state.index == 1
         assert state.seconds_left == QUESTION_SECONDS
+        assert state.session.current_question_id == "q_002"
 
-    def test_clamps_on_last_question(self, state, bank):
+    def test_advancing_past_last_completes(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(5):
             advance_question(state)
+        assert state.session.status is SessionStatus.COMPLETED
+        assert state.session.completed_at is not None
+        assert state.session.current_question_id is None
         assert state.index == 2
+        advance_question(state)  # completed is a UI no-op, not an error
+        assert state.session.status is SessionStatus.COMPLETED
 
     def test_noop_without_session(self, state):
         advance_question(state)
         assert state.session is None
         assert state.index == 0
 
-    def test_view_disables_advance_on_last_question(self, state, bank):
+    def test_view_stays_interactive_until_completed(self, state, bank):
         start_interview(state, "senior_backend", bank)
         while state.index < 2:
             advance_question(state)
         view = render(state, bank)
-        assert view.can_advance is False
+        assert view.can_advance is True  # last question must be finishable
         assert view.progress == "**Question 3 of 3**"
+
+
+class TestCompletion:
+    def test_advance_from_last_question_renders_completion(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            advance_question(state)
+        view = render(state, bank)
+        assert state.session.status is SessionStatus.COMPLETED
+        assert view.prompt == COMPLETE_PROMPT
+        assert view.progress == COMPLETE_PROGRESS
+        assert view.countdown == EMPTY_COUNTDOWN
+        assert view.can_advance is False
+        assert view.timer_running is False
+
+    def test_start_interview_after_completion_is_fresh(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            advance_question(state)
+        old_id = state.session.session_id
+        start_interview(state, "senior_backend", bank)
+        assert state.session.status is SessionStatus.IN_PROGRESS
+        assert state.session.session_id != old_id
+        assert state.session.started_at is not None
 
 
 class TestTick:
