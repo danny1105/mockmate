@@ -1,4 +1,4 @@
-"""Epic 2 / Story 8 + Story 9: question-presentation UI for the Interview tab.
+"""Epic 2 / Story 8 + Story 9 + Epic 3 / Story 11: question-presentation UI for the Interview tab.
 
 Replaces the Epic 1 placeholder with the first demoable interview slice:
 pick a role from the :class:`~mockmate.interview.questions.QuestionBank`,
@@ -12,6 +12,12 @@ completes the session (``IN_PROGRESS → COMPLETED``, ``completed_at`` stamped)
 which swaps the card for a completion placeholder. Next and Skip are identical
 at the state-machine level — both advance; recording behaviour that would
 distinguish them is Epic 3.
+
+Epic 3 / Story 11 add a device pre-flight above the start row: the candidate
+records a webcam clip and a mic clip, each is verified by
+``mockmate.capture.preflight`` (frames + duration, signal above silence), and
+the Start button stays disabled until both pass. The clips are never persisted
+— recording and segmentation are Stories 12–13.
 
 The one live :class:`~mockmate.models.Session` is held in memory in an
 :class:`InterviewUIState`. Since Story 10 the shell (``mockmate.ui.tabs``)
@@ -36,6 +42,7 @@ from dataclasses import dataclass
 
 import gradio as gr
 
+from mockmate.capture.preflight import DeviceCheck, DeviceState, check_audio_path, check_video
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
@@ -50,14 +57,27 @@ EMPTY_COUNTDOWN = "**Time left:** —"
 COMPLETE_PROMPT = "### Interview complete\n\n_Start a new interview to run another._"
 COMPLETE_PROGRESS = "**Interview complete**"
 
+# Device pre-flight copy (Story 11). Plain UI text — not rubric territory.
+DEVICE_INSTRUCTIONS = (
+    "### Device check\n\n"
+    "_Before starting, verify both devices: record a short clip in each box below. "
+    "The browser asks for camera and microphone permission the **first** time "
+    "(choose **Allow**). If a box never produces a clip, permission was denied — "
+    "re-enable it in the browser's site settings._"
+)
+DEVICES_READY = "**Ready to start — camera and microphone check out.**"
+DEVICES_PENDING = "_Waiting: verify the camera and microphone above to enable Start._"
+
 
 @dataclass
 class InterviewUIState:
-    """The one live session plus the current question's countdown."""
+    """The one live session plus the current question's countdown, and device checks."""
 
     session: Session | None = None
     index: int = 0
     seconds_left: int = QUESTION_SECONDS
+    camera_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
+    mic_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
 
 
 @dataclass(frozen=True)
@@ -69,6 +89,16 @@ class QuestionView:
     countdown: str
     can_advance: bool
     timer_running: bool
+
+
+@dataclass(frozen=True)
+class PreflightView:
+    """Device-check status lines plus whether Start is enabled — plain strings."""
+
+    camera_status: str
+    mic_status: str
+    readiness: str
+    can_start: bool
 
 
 def format_time(seconds: int) -> str:
@@ -106,6 +136,32 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
         countdown=f"**Time left:** {format_time(state.seconds_left)}",
         can_advance=True,
         timer_running=state.seconds_left > 0,
+    )
+
+
+def _status_line(label: str, check: DeviceCheck) -> str:
+    """Render one device check as ``**Label:** <evidence>``."""
+    return f"**{label}:** {check.message}"
+
+
+def render_preflight(state: InterviewUIState) -> PreflightView:
+    """Pure view of the device checks — the Start gate's single source of truth."""
+    ready = state.camera_check.state is DeviceState.OK and state.mic_check.state is DeviceState.OK
+    return PreflightView(
+        camera_status=_status_line("Camera", state.camera_check),
+        mic_status=_status_line("Mic", state.mic_check),
+        readiness=DEVICES_READY if ready else DEVICES_PENDING,
+        can_start=ready,
+    )
+
+
+def to_preflight_outputs(view: PreflightView) -> tuple:
+    """Translate a :class:`PreflightView` into Gradio outputs (order = outputs list)."""
+    return (
+        view.camera_status,
+        view.mic_status,
+        view.readiness,
+        gr.update(interactive=view.can_start),
     )
 
 
@@ -171,7 +227,26 @@ def interview_panel(state: InterviewUIState) -> None:
     """
     bank = QuestionBank.load_from_dir()
     initial = render(state, bank)
+    preflight = render_preflight(state)
     roles = bank.roles()
+
+    with gr.Column():
+        gr.Markdown(DEVICE_INSTRUCTIONS)
+        with gr.Row():
+            camera = gr.Video(
+                sources=["webcam"],
+                include_audio=True,
+                label="Camera check — record 2–3 seconds",
+            )
+            mic = gr.Audio(
+                sources=["microphone"],
+                type="filepath",
+                format="wav",
+                label="Mic check — record, then play it back",
+            )
+        camera_status = gr.Markdown(preflight.camera_status)
+        mic_status = gr.Markdown(preflight.mic_status)
+        readiness = gr.Markdown(preflight.readiness)
 
     with gr.Row():
         role_picker = gr.Dropdown(
@@ -179,7 +254,11 @@ def interview_panel(state: InterviewUIState) -> None:
             value=roles[0],
             label="Role",
         )
-        start_button = gr.Button("Start interview", variant="primary")
+        start_button = gr.Button(
+            "Start interview",
+            variant="primary",
+            interactive=preflight.can_start,
+        )
 
     question_card = gr.Markdown(initial.prompt)
     progress = gr.Markdown(initial.progress)
@@ -192,6 +271,15 @@ def interview_panel(state: InterviewUIState) -> None:
     countdown_timer = gr.Timer(value=1, active=initial.timer_running)
 
     outputs = [question_card, progress, countdown, next_button, skip_button, countdown_timer]
+    preflight_outputs = [camera_status, mic_status, readiness, start_button]
+
+    def on_camera_stop(path: str | None) -> tuple:
+        state.camera_check = check_video(path)
+        return to_preflight_outputs(render_preflight(state))
+
+    def on_mic_change(path: str | None) -> tuple:
+        state.mic_check = check_audio_path(path)
+        return to_preflight_outputs(render_preflight(state))
 
     def on_start(role: str | None) -> tuple:
         if role is not None:
@@ -206,6 +294,8 @@ def interview_panel(state: InterviewUIState) -> None:
         tick(state)
         return to_outputs(render(state, bank))
 
+    camera.stop_recording(on_camera_stop, inputs=camera, outputs=preflight_outputs)
+    mic.change(on_mic_change, inputs=mic, outputs=preflight_outputs)
     start_button.click(on_start, inputs=role_picker, outputs=outputs)
     next_button.click(on_advance, inputs=None, outputs=outputs)
     skip_button.click(on_advance, inputs=None, outputs=outputs)
