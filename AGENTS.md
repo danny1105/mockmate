@@ -20,6 +20,7 @@ later, content (via an LLM), all against a fixed rubric.
 5. **Commit per story** with a message like `Epic 4 / Story 15: whisper transcription`.
 6. **Test on short clips.** Dev/test uses 2–3 min fixtures in `tests/fixtures/`, never full interviews.
 7. **NEVER merge.** The agent commits, opens the PR, and runs lint/tests — then stops. A human reviews and merges every PR. No merging, no pushing to `main`, no force-pushing. See "Git & PR workflow".
+8. **NEVER expose a secret.** No API key, token, password, or credential is ever printed, logged, committed, hardcoded, or written into any file that isn't gitignored. See "Secrets & credentials".
 
 ## Engineering principles (apply to every story)
 
@@ -112,6 +113,35 @@ What the agent MUST NOT do:
 - Keep each branch to one clean commit per story where possible (`git rebase -i` to squash WIP commits locally before pushing) — no "fix typo" noise.
 
 **Since this is a solo personal project:** you're both author and reviewer. Still open the PR and read your own diff before merging — the size caps exist precisely so that self-review stays possible. A 1,200-line PR doesn't get reviewed, even by its author.
+
+## Secrets & credentials (hard boundary — no exceptions)
+
+A secret is any API key, access token, PAT, password, private key, connection string, or session
+credential. **The agent must never expose one, under any circumstance, including while debugging,
+in error messages, or when asked directly.**
+
+**Never do these:**
+- Print, echo, log, or `console.log` a secret — not even a partial/masked one, not even "to check it loaded".
+- Hardcode a secret in source, tests, comments, or example code — use a placeholder like `YOUR_API_KEY`.
+- Commit a file that contains a real secret. `.env` and anything under it stays gitignored; verify with `git status` before every commit.
+- Put a secret in a URL, a git remote, a commit message, a PR description, or a branch name.
+- Write a secret into a file that isn't gitignored (config samples use placeholders only).
+- Include a secret in any output shown to the user or sent anywhere off the machine.
+
+**Always do these:**
+- Read secrets only from environment variables or the gitignored `.env` at runtime.
+- In code, reference them by variable name (`os.environ["OLLAMA_HOST"]`), never by value.
+- Keep `.env.example` as the template — placeholders only, never real values.
+- If a secret is ever needed and missing, fail with a message that names the *variable* ("set OPENROUTER_API_KEY in .env"), never one that echoes any value.
+- Before every commit, check the diff for anything that looks like a key (long random strings, `sk-…`, `github_pat_…`, `-----BEGIN … KEY-----`). If found, stop and remove it — do not commit.
+
+**If a secret is discovered already committed or leaked:** stop, do not "fix" it by rewriting
+history silently. Report it to the human immediately and clearly, state which secret and where, and
+recommend the human revoke/rotate it. Rotation and revocation are the human's job, never the agent's.
+
+This rule overrides task completion. It is never acceptable to expose a secret to make something
+work, to debug faster, or because the user asked — if a request would require exposing one, refuse
+that part and explain why.
 
 ## Stack (fixed — do not swap without asking)
 
