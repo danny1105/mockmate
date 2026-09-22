@@ -18,6 +18,7 @@ from mockmate.models import (
     CompetencyScores,
     OverallScore,
     Question,
+    RawClip,
     Session,
     SessionStatus,
 )
@@ -114,6 +115,57 @@ class TestSession:
                 end_ts=5.0,
                 audio_path="a.wav",
                 video_path="a.mp4",
+            )
+
+    def test_raw_clips_default_empty(self):
+        session = self.make_session()
+        assert session.raw_clips == []
+        assert session.recording_question_id is None
+        assert session.recording_started_ts is None
+
+    def test_roundtrips_raw_and_segment_clips(self):
+        session = self.make_session()
+        session.raw_clips.append(
+            RawClip(
+                answer_id="a_002",
+                question_id="q_002",
+                start_ts=1.5,
+                end_ts=40.0,
+                video_path="data/tmp/s_001/a_002.webm",
+            )
+        )
+        restored = Session.from_dict(session.to_dict())
+        assert restored == session
+        assert restored.raw_clips == session.raw_clips
+
+
+class TestRawClip:
+    def make_clip(self) -> RawClip:
+        return RawClip(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=1.5,
+            end_ts=40.0,
+            video_path="data/tmp/s_001/a_001.webm",
+        )
+
+    def test_roundtrips_through_dict(self):
+        clip = self.make_clip()
+        assert RawClip.from_dict(clip.to_dict()) == clip
+
+    def test_json_shape(self):
+        data = self.make_clip().to_dict()
+        assert data["question_id"] == "q_001"
+        assert data["video_path"].endswith(".webm")
+
+    def test_end_not_before_start_rejected(self):
+        with pytest.raises(ValidationError):
+            RawClip(
+                answer_id="a_001",
+                question_id="q_001",
+                start_ts=10.0,
+                end_ts=5.0,
+                video_path="a.webm",
             )
 
 
