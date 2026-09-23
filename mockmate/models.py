@@ -105,12 +105,62 @@ class AnswerMeta(BaseModel):
         default=None,
         description="why the segment is not normalized, e.g. 'ffmpeg not found'",
     )
+    transcript: TranscriptionResult | None = Field(
+        default=None,
+        description="Epic 4 / Story 15: whisper transcription of this segment's audio",
+    )
 
     @model_validator(mode="after")
     def _end_not_before_start(self) -> AnswerMeta:
         if self.end_ts < self.start_ts:
             raise ValueError("AnswerMeta.end_ts must be >= start_ts")
         return self
+
+
+class WordTimestamp(BaseModel):
+    """One word with its timing within the answer segment (Story 15)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    word: str
+    start: float = Field(ge=0, description="seconds from segment start")
+    end: float = Field(ge=0, description="seconds from segment start")
+    prob: float | None = Field(default=None, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _end_not_before_start(self) -> WordTimestamp:
+        if self.end < self.start:
+            raise ValueError("WordTimestamp.end must be >= start")
+        return self
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> WordTimestamp:
+        return cls.model_validate(data)
+
+
+class TranscriptionResult(BaseModel):
+    """faster-whisper output for one answer segment — text + word timestamps.
+
+    Words are flattened across whisper segments (Story 15's unit of analysis).
+    ``duration`` and ``language`` come from the model's info when available.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str = Field(description="joined transcript text")
+    language: str | None = None
+    duration: float | None = None
+    words: list[WordTimestamp] = Field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> TranscriptionResult:
+        return cls.model_validate(data)
 
 
 class Session(BaseModel):
