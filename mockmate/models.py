@@ -402,9 +402,10 @@ class CompetencyScores(BaseModel):
 
 
 class OverallScore(BaseModel):
-    """Per-answer rollup. ``delivery_score`` is real in v1; ``full_score`` needs Epic 7."""
+    """Per-answer rollup. ``delivery_score`` is populated by Story 32's weighted
+    aggregation (``None`` = not rolled up yet); ``full_score`` needs Epic 7."""
 
-    delivery_score: float = Field(ge=1, le=4)
+    delivery_score: float | None = Field(default=None, ge=1, le=4)
     full_score: float | None = None
     recommendation: str = "delivery-only"
 

@@ -52,6 +52,9 @@ upgrade + validation layer, not a dependency.
 18. Pause & silence analysis — gaps between word timestamps + VAD
 19. Pitch / energy features — librosa F0, RMS
 20. Heuristic voice scoring — thresholds from `docs/rubric.md`
+    - Split (>400-line PR cap): 20a rubric loader (`scoring/rubric.py`, front-loads Story 29;
+      adds machine-readable threshold knobs + weights table parsing); 20b voice→competency
+      heuristics and the `AnswerResult` contract (`scoring/heuristics.py`).
 21. Surface per-answer voice metrics in results
 
 ## Epic 5 — Body Language Analysis (free, no LLM)
