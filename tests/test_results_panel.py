@@ -12,11 +12,22 @@ import pytest
 
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.summary import summarize
-from mockmate.models import AnswerMeta, Question, Session, SessionStatus
+from mockmate.models import (
+    AnswerMeta,
+    AnswerResult,
+    CompetencyScore,
+    CompetencyScores,
+    OverallScore,
+    Question,
+    Session,
+    SessionStatus,
+)
 from mockmate.ui.results_panel import (
     EMPTY_RESULTS,
     PLAYBACK_PROMPT,
     SegmentPlaybackView,
+    analysis_markdown,
+    analysis_pending,
     answer_choices,
     playback_view,
     results_markdown,
@@ -182,6 +193,123 @@ class TestPlaybackView:
         assert not playback_view(value, 0, bank()).visible
 
 
+class TestAnalysisRendering:
+    """Story 21: the honest delivery-only picture for a completed session."""
+
+    def analyzed_meta(self) -> AnswerMeta:
+        return AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=75.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+            transcript=None,
+        )
+
+    def analyzed_session(self, **overrides) -> Session:
+        from mockmate.models import FillerMetrics, PaceMetrics, TranscriptionResult, VoiceMetrics
+
+        meta = AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=75.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+            transcript=TranscriptionResult(text="Design a rate limiter using a token bucket."),
+            voice=VoiceMetrics(
+                pace=PaceMetrics(wpm=138.0, word_count=8, speaking_seconds=3.5),
+                fillers=FillerMetrics(count=2, rate_per_minute=4.1, speaking_seconds=3.5),
+            ),
+        )
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            competencies=CompetencyScores(
+                presence=CompetencyScore(
+                    score=3,
+                    evidence=["energy steady across halves (half2/half1 = 0.95)"],
+                    note="voice-only perspective; body-language signals land in Epic 5",
+                ),
+                communication=CompetencyScore(score=4, evidence=["WPM 138.0", "4.1 fillers/min"]),
+                technical_depth=CompetencyScore(note="LLM required"),
+                structure=CompetencyScore(note="LLM required"),
+                ownership=CompetencyScore(note="LLM required"),
+            ),
+            overall=OverallScore(),
+        )
+        base = dict(
+            session_id="s_test",
+            role="senior_backend",
+            question_ids=["q_001"],
+            status=SessionStatus.COMPLETED,
+            started_at=datetime(2026, 1, 1, 10, 0, 0),
+            completed_at=datetime(2026, 1, 1, 10, 12, 34),
+            answers=[meta],
+            results=[result],
+        )
+        base.update(overrides)
+        return Session(**base)
+
+    def test_incomplete_analysis_shows_running_notice(self):
+        s = session(SessionStatus.COMPLETED, answers=answers(("q_001", 0.0, 75.0)), results=[])
+        assert analysis_pending(s) is True
+        md = results_markdown(s, bank())
+        assert "Delivery analysis" in md
+        assert "running in the background" in md
+
+    def test_complete_analysis_shows_scores_and_evidence(self):
+        md = results_markdown(self.analyzed_session(), bank())
+        assert "**Communication Clarity:** 4 — Strong yes" in md
+        assert "**Presence / Confidence:** 3 — Yes" in md
+        assert "voice-only perspective" in md
+        assert "WPM 138.0" in md
+        assert "energy steady across halves" in md
+
+    def test_pending_llm_and_no_fake_overall(self):
+        md = results_markdown(self.analyzed_session(), bank())
+        assert "Pending LLM (Epic 7):** Technical Depth" in md
+        assert "not rolled up yet" in md
+        assert "no score is faked" in md
+
+    def test_metrics_and_transcript_shown(self):
+        md = results_markdown(self.analyzed_session(), bank())
+        assert "**Voice metrics:** 138.0 WPM · 2 fillers (4.1/min)" in md
+        assert "<summary>Transcript</summary>" in md
+        assert "Design a rate limiter using a token bucket." in md
+
+    def test_pending_analysis_false_when_results_present(self):
+        assert analysis_pending(self.analyzed_session()) is False
+
+    def test_pending_analysis_false_without_session(self):
+        assert analysis_pending(None) is False
+
+    def test_analysis_markdown_empty_when_not_completed(self):
+        assert analysis_markdown(session(SessionStatus.IN_PROGRESS), bank()) == ""
+
+    def test_unconverted_segment_notes_energy_na(self):
+        from mockmate.models import AnswerMeta as AM
+        from mockmate.models import PaceMetrics, VoiceMetrics
+
+        s = self.analyzed_session()
+        s.answers = [
+            AM(
+                answer_id="a_001",
+                question_id="q_001",
+                start_ts=0.0,
+                end_ts=10.0,
+                audio_path="/media/a_001.webm",
+                video_path="/media/a_001.webm",
+                converted=False,
+                format_note="ffmpeg not found",
+                voice=VoiceMetrics(pace=PaceMetrics(wpm=120.0, word_count=4, speaking_seconds=2.0)),
+            )
+        ]
+        md = analysis_markdown(s, bank())
+        assert "energy n/a (segment not normalized)" in md
+
+
 class TestResultsPanelBuild:
     def test_panel_builds_with_empty_state(self):
         with gr.Blocks():
@@ -192,5 +320,5 @@ class TestResultsPanelBuild:
         assert isinstance(panel.audio, gr.Audio)
         assert isinstance(panel.video, gr.Video)
         assert panel.body.value == EMPTY_RESULTS
-        assert len(panel.outputs) == 5
+        assert len(panel.outputs) == 6
         assert len(panel.playback_outputs) == 3
