@@ -43,11 +43,11 @@ raw signals  ──►  competency score (1–4)  ──►  persona-voiced revi
 | 3 | Eye contact 55–75%; upright, stable posture; energy steady; minor nerves only |
 | 4 | Eye contact >75%; open, composed posture; controlled gestures; consistent energy |
 
-**Default thresholds (tune against your own test footage):**
+**Default thresholds (machine-read by `scoring/rubric.py` — tune here, never in code):**
 - `eye_contact_target = 0.60`
-- `posture_angle_ok = within ±15° of upright`
+- `posture_angle_ok = 15`  (degrees each side of upright)
 - `fidget_variance_max = TUNE` (calibrate on baseline clips)
-- `energy_dropoff_flag = 2nd-half RMS < 0.7 × 1st-half RMS`
+- `energy_dropoff_ratio = 0.7`  (flag if 2nd-half RMS < 0.7 × 1st-half RMS)
 
 ---
 
@@ -63,9 +63,16 @@ raw signals  ──►  competency score (1–4)  ──►  persona-voiced revi
 | 3 | WPM 110–170; 3–6 fillers/min; pauses purposeful, not stalling |
 | 4 | WPM 120–160; <3 fillers/min; crisp, well-paced, easy to follow |
 
-**Default thresholds:**
-- `wpm_ideal = (120, 160)`
-- `filler_per_min_target = 5`  (below = good)
+**Default thresholds (machine-read by `scoring/rubric.py` — tune here, never in code):**
+- `wpm_ideal = (120, 160)`  (score-4 band; 1 if <90 or >190, 2 if 90–110 or 170–190, 3 if 110–170)
+- `wpm_band2_low = 90`
+- `wpm_band3_low = 110`
+- `wpm_band3_high = 170`
+- `wpm_band2_high = 190`
+- `filler_per_min_target = 5`  (below = good; cited in evidence)
+- `filler_band4_max = 3.0`  (fillers/min: 4 if <3, 3 if 3–6, 2 if 6–12, 1 if ≥12)
+- `filler_band3_max = 6.0`
+- `filler_band2_max = 12.0`
 - `silence_flag_seconds = 3.0`
 
 ---
