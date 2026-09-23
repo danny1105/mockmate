@@ -2,6 +2,8 @@
 
 > Read this file first, every session. It is the durable brief.
 > The full backlog is in `docs/epics.md`. The scoring rubric is in `docs/rubric.md`.
+> Bugs and small tasks (outside the epic backlog) are tracked in `docs/issues.md` — read it
+> when asked to work an issue, and follow its update rules (status, PR link, dates in mm/dd/yyyy).
 > Read those files when the task touches them — do not assume their contents.
 
 ## What we're building
