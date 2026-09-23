@@ -109,6 +109,13 @@ class AnswerMeta(BaseModel):
         default=None,
         description="Epic 4 / Story 15: whisper transcription of this segment's audio",
     )
+    voice: VoiceMetrics | None = Field(
+        default=None,
+        description=(
+            "Epic 4 / Stories 16–19: per-answer voice metrics "
+            "(pace, later fillers/pauses/pitch)"
+        ),
+    )
 
     @model_validator(mode="after")
     def _end_not_before_start(self) -> AnswerMeta:
@@ -160,6 +167,51 @@ class TranscriptionResult(BaseModel):
 
     @classmethod
     def from_dict(cls, data: dict) -> TranscriptionResult:
+        return cls.model_validate(data)
+
+
+class PaceMetrics(BaseModel):
+    """Story 16: words-per-minute plus the two numbers it is built from.
+
+    ``wpm`` is ``word_count * 60 / speaking_seconds``; ``None`` when there are no
+    words or the word span is empty (nothing to pace, not a judgment). The raw
+    components ride along so Story 20's rubric scoring can cite them as evidence.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    wpm: float | None = Field(default=None, ge=0, description="words per minute of speaking time")
+    word_count: int = Field(default=0, ge=0)
+    speaking_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        description="first word start → last word end (excludes lead/tail silence)",
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> PaceMetrics:
+        return cls.model_validate(data)
+
+
+class VoiceMetrics(BaseModel):
+    """Per-answer voice metrics container — the accumulation target on AnswerMeta.
+
+    Stories 16–20 each add their extraction field here (pace today, then
+    fillers, pauses, pitch); scoring in Story 20 reads the whole container.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    pace: PaceMetrics | None = Field(default=None, description="Story 16: WPM over speaking span")
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> VoiceMetrics:
         return cls.model_validate(data)
 
 
