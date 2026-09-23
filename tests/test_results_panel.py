@@ -3,11 +3,6 @@
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
 without a Blocks context; one build test covers the panel component wiring.
-"""Epic 2 / Story 10 + Epic 3 / Story 14a: Results tab rendering tests.
-
-``results_markdown`` is pure, so empty vs. in-progress vs. completed and the
-per-answer duration listing are tested without a Blocks context; one build
-test covers the panel component.
 """
 
 from datetime import datetime
@@ -16,6 +11,7 @@ import gradio as gr
 import pytest
 
 from mockmate.interview.questions import QuestionBank
+from mockmate.interview.summary import summarize
 from mockmate.models import AnswerMeta, Question, Session, SessionStatus
 from mockmate.ui.results_panel import (
     EMPTY_RESULTS,
@@ -25,6 +21,7 @@ from mockmate.ui.results_panel import (
     playback_view,
     results_markdown,
     results_panel,
+    summary_markdown,
 )
 
 
@@ -42,16 +39,6 @@ def question(question_id: str, prompt: str) -> Question:
 
 def bank() -> QuestionBank:
     return QuestionBank(questions=(question("q_001", "Design a rate limiter."),))
-
-
-from mockmate.interview.summary import summarize
-from mockmate.models import AnswerMeta, Session, SessionStatus
-from mockmate.ui.results_panel import (
-    EMPTY_RESULTS,
-    results_markdown,
-    results_panel,
-    summary_markdown,
-)
 
 
 def answers(*pairs: tuple[str, float, float]) -> list[AnswerMeta]:
@@ -143,7 +130,7 @@ class TestAnswerChoices:
         assert "2. q_002 — 2:40" in choices[1][0]
 
     def test_no_answers_yields_no_choices(self):
-        choices, value = answer_choices(session(SessionStatus.COMPLETED), bank())
+        choices, value = answer_choices(session(SessionStatus.COMPLETED, answers=[]), bank())
         assert choices == [] and value is None
 
 
