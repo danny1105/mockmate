@@ -1,29 +1,34 @@
-"""Epic 4 / Story 21: the orchestrator — per-answer voice analysis + scoring.
+"""Epic 4–5: the orchestrator — per-answer voice + body analysis, then scoring.
 
-Runs the Epic 4 stages over a ``COMPLETED`` session's answers, in answer order,
-and writes the output back onto the live :class:`~mockmate.models.Session`:
+Runs the Epic 4 and Epic 5 stages over a ``COMPLETED`` session's answers, in
+answer order, and writes the output back onto the live
+:class:`~mockmate.models.Session`:
 
 - :func:`analyze_answer` — one answer: transcribe (Story 15), then the voice
-  metrics (Stories 16–19). Idempotent — a stage already present is not
-  recomputed, so re-running a partially analyzed session only fills the gaps.
+  metrics (Stories 16–19) and body landmarks (Stories 22a–22b). Idempotent —
+  a stage already present is not recomputed, so re-running a partially
+  analyzed session only fills the gaps.
 - :func:`analyze_session` — the entry point: enriches ``session.answers`` and
   stores one Story 20 :class:`~mockmate.models.AnswerResult` per answer on
   ``session.results`` (index-paired with ``answers``). Mutates the session in
   place and returns it, mirroring how ``interview.session``'s state machine
   functions mutate.
 - :func:`start_background_analysis` — the heavy path: kicks :func:`analyze_session`
-  onto a daemon thread so Whisper never blocks the UI; the Results tab polls
-  ``session.results`` (the ``gr.Timer`` wired in ``ui/tabs.py``) until it fills.
+  onto a daemon thread so Whisper and MediaPipe never block the UI; the Results
+  tab polls ``session.results`` (the ``gr.Timer`` wired in ``ui/tabs.py``)
+  until it fills.
 
 Boundary rules (the folder map is the contract):
-- This module depends only on the *abstractions* — ``perception.voice``'s
-  ``transcribe_answer`` / ``analyze_*`` adapters and ``scoring.heuristics`` /
-  ``scoring.rubric``. faster-whisper and librosa stay behind
-  ``perception/voice.py``; swapping either touches one module, not here.
-- Pitch/energy (Story 19) runs only for ``converted`` segments: the raw
-  fallback (``converted=False``) keeps an ffmpeg-free container (webm/mp4) that
-  librosa cannot read, so ``voice.pitch_energy`` stays ``None`` there and the
-  Results panel shows "n/a" — a deliberate skip, not a swallowed error. A
+- This module depends only on the *abstractions* — ``perception.voice``'s and
+  ``perception.body``'s adapters (``transcribe_answer`` / ``analyze_*``) and
+  ``scoring.heuristics`` / ``scoring.rubric``. faster-whisper, librosa,
+  mediapipe and cv2 stay behind their ``perception/*`` modules; swapping any
+  backend touches one module, not here.
+- Pitch/energy (Story 19) and landmarks (Story 22b) run only for ``converted``
+  segments: the raw fallback (``converted=False``) keeps an ffmpeg-free
+  container (webm/mp4) that librosa and cv2 cannot read reliably, so
+  ``voice.pitch_energy`` and ``landmarks_path`` stay ``None``/unset there and
+  the Results panel shows "n/a" — a deliberate skip, not a swallowed error. A
   missing file on a converted segment still raises (data loss, same stance as
   ``segmenter``).
 
@@ -39,6 +44,7 @@ from __future__ import annotations
 import threading
 
 from mockmate.models import AnswerMeta, Session, SessionStatus
+from mockmate.perception.body import analyze_landmarks
 from mockmate.perception.voice import (
     analyze_fillers,
     analyze_pace,
@@ -55,17 +61,20 @@ def analyze_answer(
     *,
     whisper_model: object | None = None,
     language: str | None = None,
+    landmarker_engine: object | None = None,
 ) -> AnswerMeta:
-    """Run every Epic 4 stage over one answer; return an updated copy.
+    """Run every Epic 4 + Epic 5 stage over one answer; return an updated copy.
 
-    Order matters: transcription feeds pace/fillers/pauses, while pitch/energy
-    reads the waveform and needs only the file. Each stage is skipped when its
-    output is already present (``analyze_session`` may be re-run over a
-    partially analyzed session). Does not mutate ``meta`` (frozen).
+    Order matters: transcription feeds pace/fillers/pauses, pitch/energy reads
+    the waveform, and landmarks read the video — each independent once the
+    transcript exists. Every stage is skipped when its output is already
+    present (``analyze_session`` may be re-run over a partially analyzed
+    session). Doesn't mutate ``meta`` (frozen).
 
-    ``whisper_model`` is any duck-typed engine accepted by
-    ``perception.voice.transcribe`` (``None`` = the configured cached engine) —
-    the injection seam that keeps tests off a real checkpoint.
+    ``whisper_model`` / ``landmarker_engine`` are duck-typed injection seams
+    accepted by ``perception.voice.transcribe`` and ``perception.body``
+    respectively (``None`` = the configured cached engine) — the seams that
+    keep tests off real checkpoints.
     """
 
     current = meta
@@ -79,6 +88,8 @@ def analyze_answer(
         current = analyze_pauses(current)
     if current.converted and (current.voice is None or current.voice.pitch_energy is None):
         current = analyze_pitch_energy(current)
+    if current.converted and current.landmarks_path is None:
+        current = analyze_landmarks(current, engine=landmarker_engine)
     return current
 
 
@@ -88,6 +99,7 @@ def analyze_session(
     whisper_model: object | None = None,
     language: str | None = None,
     rubric: Rubric | None = None,
+    landmarker_engine: object | None = None,
 ) -> Session:
     """Analyze every answer of a completed session and store its results.
 
@@ -106,7 +118,12 @@ def analyze_session(
             f"cannot analyze session in status {session.status.value!r}, expected 'completed'"
         )
     session.answers = [
-        analyze_answer(meta, whisper_model=whisper_model, language=language)
+        analyze_answer(
+            meta,
+            whisper_model=whisper_model,
+            language=language,
+            landmarker_engine=landmarker_engine,
+        )
         for meta in session.answers
     ]
     loaded = rubric or get_rubric()
@@ -119,6 +136,7 @@ def start_background_analysis(
     *,
     whisper_model: object | None = None,
     language: str | None = None,
+    landmarker_engine: object | None = None,
 ) -> threading.Thread:
     """Kick :func:`analyze_session` onto a daemon thread and return it.
 
@@ -130,7 +148,12 @@ def start_background_analysis(
 
     thread = threading.Thread(
         target=analyze_session,
-        kwargs={"session": session, "whisper_model": whisper_model, "language": language},
+        kwargs={
+            "session": session,
+            "whisper_model": whisper_model,
+            "language": language,
+            "landmarker_engine": landmarker_engine,
+        },
         daemon=True,
         name="mockmate-voice-analysis",
     )

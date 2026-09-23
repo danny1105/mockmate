@@ -61,6 +61,8 @@ upgrade + validation layer, not a dependency.
 *Consume pre-trained MediaPipe outputs. Sample at 5 fps.*
 
 22. MediaPipe landmark extraction per sampled frame (face/pose/hands)
+    - Split: 22a extraction + JSONL landmark cache (models, `extract_landmarks`);
+      22b segment adapter + Tasks-API engine wiring + pipeline stage.
 23. Eye-contact estimate — gaze/head direction → % looking at camera
 24. Posture metric — shoulder/spine angle from pose landmarks
 25. Gesture/fidget metric — hand movement variance over time

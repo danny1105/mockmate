@@ -1,10 +1,9 @@
-"""Epic 5 / Story 22a: MediaPipe landmark extraction from an answer's video.
+"""Epic 5 / Stories 22a–22b: MediaPipe landmark extraction from an answer's video.
 
-Sampled at ~5 fps (``DEFAULT_SAMPLE_FPS``), never every frame, per AGENTS.md.
-This module is the only place that imports mediapipe and cv2 (lazily); Stories
-23–25 consume the :class:`~mockmate.models.FrameLandmarks` structures through
-:func:`load_landmarks`, never the libraries directly. The segment adapter,
-default-engine wiring, and pipeline stage ship in Story 22b.
+Sampled at ~5 fps, never every frame, per AGENTS.md. This module is the only
+place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
+:class:`~mockmate.models.FrameLandmarks` structures through
+:func:`load_landmarks`, never the libraries directly.
 
 - :func:`extract_landmarks` — pure-ish file → ``list[FrameLandmarks]``, one
   entry per sampled frame. The engine is **injected** (duck-typed
@@ -14,6 +13,13 @@ default-engine wiring, and pipeline stage ship in Story 22b.
   frames as JSONL (one frame per line), so raw landmarks never bloat the
   ``Session`` object and Stories 23–25 can re-derive signals cheaply (no
   MediaPipe re-run) when tuning their thresholds.
+- :func:`analyze_landmarks` — the segment adapter: extracts ``meta.video_path``,
+  caches it, and returns an updated copy carrying ``landmarks_path`` and a
+  light :class:`~mockmate.models.BodyMetrics` (metadata only). Uses the
+  configured Tasks-API engine (``Settings.body_landmarker_model``) and
+  ``Settings.video_sample_fps`` by default, both injectable for tests.
+- :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
+  ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
 
 No scoring here — that is Story 27.
 """
@@ -21,9 +27,11 @@ No scoring here — that is Story 27.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
-from mockmate.models import FrameLandmarks, Landmark
+from mockmate.config import get_settings
+from mockmate.models import AnswerMeta, BodyMetrics, FrameLandmarks, Landmark
 
 # Measurement default for frame resampling, matching ``Settings.video_sample_fps``.
 # AGENTS.md: never process every frame. Not a scoring threshold.
@@ -117,6 +125,44 @@ def load_landmarks(path: str | Path) -> list[FrameLandmarks]:
     return frames
 
 
+def analyze_landmarks(
+    meta: AnswerMeta,
+    *,
+    engine: object | None = None,
+    sample_fps: float | None = None,
+) -> AnswerMeta:
+    """Extract + cache ``meta.video_path``'s landmarks; return ``meta`` with
+    ``landmarks_path`` and a light ``body`` set.
+
+    Does not mutate ``meta`` (frozen): the caller replaces the entry in
+    ``session.answers`` with the returned copy. Existing ``voice`` fields are
+    preserved (``body`` is a separate accumulator). ``engine`` defaults to the
+    configured :func:`_default_engine`; ``sample_fps`` to
+    ``Settings.video_sample_fps`` — both injectable so tests stay hermetic.
+    Cache path derives from the video path: ``a_001.mp4`` →
+    ``a_001.landmarks.jsonl``. The ``converted`` gate and idempotency are the
+    pipeline's job, not this adapter's.
+    """
+
+    if sample_fps is None:
+        sample_fps = float(get_settings().video_sample_fps)
+    frames = extract_landmarks(
+        meta.video_path,
+        engine=_default_engine() if engine is None else engine,
+        sample_fps=sample_fps,
+    )
+    path = _landmarks_path_for(meta.video_path)
+    write_landmarks(frames, path)
+    body = BodyMetrics(sample_fps=sample_fps, frame_count=len(frames))
+    return meta.model_copy(update={"landmarks_path": str(path), "body": body})
+
+
+def _landmarks_path_for(video_path: str | Path) -> Path:
+    """The JSONL cache path for an answer's video: ``a_001.mp4`` → ``a_001.landmarks.jsonl``."""
+    path = Path(video_path)
+    return path.with_name(f"{path.stem}.landmarks.jsonl")
+
+
 def _to_frame(t_seconds: float, result: object) -> FrameLandmarks:
     """Map one engine result (Tasks-API shape or a duck-typed fake) to a frame."""
     return FrameLandmarks(
@@ -146,3 +192,40 @@ def _as_landmarks(mm_landmarks: object | None) -> list[Landmark]:
 def _ratio(value: object | None) -> float | None:
     """Coerce a visibility probability, tolerating ``None`` from fakes."""
     return None if value is None else float(value)
+
+
+@lru_cache(maxsize=1)
+def _build_engine(model_path: str | Path):
+    """A Tasks-API ``HolisticLandmarker`` (VIDEO mode), cached per model path.
+
+    Loading the model asset is expensive and wrong per-answer — cache it. The
+    lazy import mirrors the faster-whisper/librosa pattern: mediapipe is only
+    pulled when the real engine is actually built, never at import time.
+    """
+
+    from mediapipe.tasks.python import BaseOptions
+    from mediapipe.tasks.python import vision as vision_module
+
+    options = vision_module.HolisticLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(model_path)),
+        running_mode=vision_module.RunningMode.VIDEO,
+    )
+    return vision_module.HolisticLandmarker.create_from_options(options)
+
+
+def _default_engine():
+    """The engine for the configured ``Settings.body_landmarker_model``.
+
+    Fails loudly when the asset is absent — the gitignored ``.task`` must be
+    downloaded once, like a whisper checkpoint — naming the variable to set,
+    never the caller. The error is about a missing file, not a credential.
+    """
+
+    settings = get_settings()
+    path = Path(settings.body_landmarker_model)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"body landmarker model not found: {path} — download holistic_landmarker.task "
+            "and set BODY_LANDMARKER_MODEL in .env"
+        )
+    return _build_engine(settings.body_landmarker_model)

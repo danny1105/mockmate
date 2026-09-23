@@ -36,6 +36,10 @@ class Settings(BaseModel):
 
     # Video (Epic 5)
     video_sample_fps: int = Field(default=5, ge=1, description="sample rate; never every frame")
+    body_landmarker_model: Path = Field(
+        default=Path("models/holistic_landmarker.task"),
+        description="MediaPipe Tasks-API HolisticLandmarker asset (gitignored; download once)",
+    )
 
     # Scoring (Epic 6) — paths/level only, never thresholds
     rubric_path: Path = Path("docs/rubric.md")
@@ -56,6 +60,7 @@ _ENV_FIELDS: tuple[str, ...] = (
     "whisper_model",
     "whisper_compute",
     "video_sample_fps",
+    "body_landmarker_model",
     "rubric_path",
     "target_level",
     "ollama_host",

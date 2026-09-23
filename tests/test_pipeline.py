@@ -1,9 +1,10 @@
-"""Epic 4 / Story 21: pipeline orchestration tests.
+"""Epic 4 / Story 21 + Epic 5 / Story 22b: pipeline orchestration tests.
 
-Hermetic: the fake whisper model bypasses the real checkpoint, and
-``analyze_session`` is only ever called on a COMPLETED session. The tests verify
-idempotency, converted-segment gating for pitch/energy, result pairing, and
-the background-thread wrapper's return type.
+Hermetic: the fake whisper model bypasses the real checkpoint, ``analyze_session``
+is only ever called on a COMPLETED session, and the Epic 5 landmark stage is
+stubbed (its real adapter is covered in ``test_body_landmarks``). The tests
+verify idempotency, converted-segment gating (pitch/energy + landmarks),
+result pairing, and the background-thread wrapper's return type.
 """
 
 from __future__ import annotations
@@ -21,6 +22,26 @@ from mockmate.models import (
     SessionStatus,
 )
 from mockmate.perception import voice
+
+
+@pytest.fixture(autouse=True)
+def _stub_landmarks(monkeypatch):
+    """Replace the real landmark stage; record (meta, engine) per call.
+
+    Marks the answer analyzed by setting ``landmarks_path`` (the pipeline's
+    idempotency marker), so the body stage runs exactly once per answer.
+    """
+
+    records: list[dict] = []
+
+    def stub(meta, *, engine=None):
+        records.append({"meta": meta, "engine": engine})
+        return meta.model_copy(
+            update={"landmarks_path": f"/cache/{meta.answer_id}.landmarks.jsonl"}
+        )
+
+    monkeypatch.setattr(pipeline, "analyze_landmarks", stub)
+    return records
 
 
 def fake_segment(text: str, start: float, end: float, words: list[tuple]) -> SimpleNamespace:
@@ -174,3 +195,46 @@ class TestBackgroundAnalysis:
         th.join(timeout=5)
         assert th.daemon is True
         assert len(s.results) == 1
+
+
+class TestBodyStage:
+    def test_runs_landmarks_for_converted(self, tmp_path, monkeypatch, _stub_landmarks):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        updated = pipeline.analyze_answer(meta(audio_path=str(wav)), whisper_model=model)
+        assert len(_stub_landmarks) == 1
+        assert updated.landmarks_path == "/cache/a_001.landmarks.jsonl"
+
+    def test_skips_landmarks_for_unconverted(self, tmp_path, monkeypatch, _stub_landmarks):
+        wav = tmp_path / "a_001.webm"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        updated = pipeline.analyze_answer(
+            meta(audio_path=str(wav), video_path=str(wav), converted=False),
+            whisper_model=model,
+        )
+        assert _stub_landmarks == []
+        assert updated.landmarks_path is None
+
+    def test_idempotent_across_runs(self, tmp_path, monkeypatch, _stub_landmarks):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        first = pipeline.analyze_answer(meta(audio_path=str(wav)), whisper_model=model)
+        pipeline.analyze_answer(first, whisper_model=model)
+        assert len(_stub_landmarks) == 1
+
+    def test_passes_injected_engine(self, tmp_path, monkeypatch, _stub_landmarks):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        fake_engine = object()
+        pipeline.analyze_answer(
+            meta(audio_path=str(wav)), whisper_model=model, landmarker_engine=fake_engine
+        )
+        assert _stub_landmarks[0]["engine"] is fake_engine

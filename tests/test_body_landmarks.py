@@ -1,7 +1,9 @@
-"""Epic 5 / Story 22a: landmark extraction from a sampled video.
+"""Epic 5 / Stories 22a–22b: mediapipe landmark extraction + segment adapter.
 
 Hermetic — synthetic cv2 clip in ``tmp_path`` + a fake duck-typed engine, so
-no MediaPipe checkpoint is touched. The segment adapter ships in Story 22b.
+no MediaPipe checkpoint is touched. 22a covers extraction + the JSONL cache;
+22b covers the ``analyze_landmarks`` adapter, config defaults, and the
+missing-model error.
 """
 
 from __future__ import annotations
@@ -12,7 +14,8 @@ from types import SimpleNamespace
 import cv2
 import pytest
 
-from mockmate.models import FrameLandmarks, Landmark
+from mockmate.config import Settings
+from mockmate.models import AnswerMeta, FrameLandmarks, Landmark, VoiceMetrics
 from mockmate.perception import body
 
 
@@ -56,6 +59,18 @@ def _frame():
     import numpy as np
 
     return np.full((48, 64, 3), 120, dtype=np.uint8)
+
+
+def meta(video_path: str | Path, **kwargs) -> AnswerMeta:
+    return AnswerMeta(
+        answer_id="a_001",
+        question_id="q_001",
+        start_ts=0.0,
+        end_ts=2.0,
+        audio_path="/media/a_001.wav",
+        video_path=str(video_path),
+        **kwargs,
+    )
 
 
 class TestExtractLandmarks:
@@ -114,3 +129,72 @@ class TestWriteLoad:
         path = tmp_path / "nested" / "a_001.landmarks.jsonl"
         body.write_landmarks([], path)
         assert path.is_file()
+
+
+class TestAnalyzeLandmarks:
+    def test_sets_path_and_light_body(self, tmp_path):
+        clip = tmp_path / "a_001.avi"
+        make_clip(clip)
+        engine = FakeEngine(mm_result(face=[mm_lm(0.1, 0.2)]))
+        updated = body.analyze_landmarks(meta(clip), engine=engine, sample_fps=5.0)
+        assert updated.landmarks_path == str(tmp_path / "a_001.landmarks.jsonl")
+        assert (tmp_path / "a_001.landmarks.jsonl").is_file()
+        assert updated.body is not None
+        assert updated.body.sample_fps == 5.0 and updated.body.frame_count == 3
+
+    def test_body_keeps_session_payload_light(self, tmp_path):
+        clip = tmp_path / "a_001.avi"
+        make_clip(clip)
+        engine = FakeEngine(mm_result(face=[mm_lm(0.1, 0.2)]))
+        updated = body.analyze_landmarks(meta(clip), engine=engine, sample_fps=5.0)
+        dumped = updated.body.to_dict()
+        assert set(dumped) == {"sample_fps", "frame_count"}
+        raw = (tmp_path / "a_001.landmarks.jsonl").read_text().splitlines()
+        assert len(raw) == updated.body.frame_count
+
+    def test_preserves_existing_voice(self, tmp_path):
+        clip = tmp_path / "a_001.avi"
+        make_clip(clip)
+        with_voice = meta(clip, voice=VoiceMetrics())
+        updated = body.analyze_landmarks(with_voice, engine=FakeEngine(mm_result()))
+        assert updated.voice is with_voice.voice
+        assert updated.body is not None and updated.body.frame_count == 3
+
+    def test_uses_settings_sample_fps_by_default(self, tmp_path, monkeypatch):
+        clip = tmp_path / "a_001.avi"
+        make_clip(clip)
+        settings = Settings(body_landmarker_model="model.task", video_sample_fps=10)
+        monkeypatch.setattr(body, "get_settings", lambda: settings)
+        engine = FakeEngine(mm_result())
+        updated = body.analyze_landmarks(meta(clip), engine=engine)
+        # 20 fps / 10 fps → step 2 → indices 0, 2, 4, 6, 8
+        assert updated.body is not None and updated.body.frame_count == 5
+        assert updated.body.sample_fps == 10.0
+
+    def test_defaults_to_configured_engine(self, tmp_path, monkeypatch):
+        clip = tmp_path / "a_001.avi"
+        make_clip(clip)
+        spy = FakeEngine(mm_result())
+        monkeypatch.setattr(body, "_default_engine", lambda: spy)
+        updated = body.analyze_landmarks(meta(clip))
+        assert updated.body is not None and updated.body.frame_count == 3
+        assert len(spy.calls) == 3
+
+
+class TestDefaultEngine:
+    def test_missing_asset_raises_with_variable_name(self, tmp_path, monkeypatch):
+        settings = Settings(body_landmarker_model=str(tmp_path / "missing.task"))
+        monkeypatch.setattr(body, "get_settings", lambda: settings)
+        with pytest.raises(FileNotFoundError, match="BODY_LANDMARKER_MODEL"):
+            body._default_engine()
+
+    def test_uses_configured_model_path(self, tmp_path, monkeypatch):
+        model_asset = tmp_path / "holistic_landmarker.task"
+        model_asset.write_bytes(b"fake")
+        settings = Settings(body_landmarker_model=str(model_asset))
+        fake = FakeEngine(mm_result())
+        seen: list[str] = []
+        monkeypatch.setattr(body, "get_settings", lambda: settings)
+        monkeypatch.setattr(body, "_build_engine", lambda path: seen.append(str(path)) or fake)
+        assert body._default_engine() is fake
+        assert seen == [str(model_asset)]
