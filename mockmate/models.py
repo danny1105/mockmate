@@ -225,6 +225,32 @@ class FillerMetrics(BaseModel):
         return cls.model_validate(data)
 
 
+class PauseMetrics(BaseModel):
+    """Story 18: pauses measured from gaps between consecutive word timestamps.
+
+    A pause is an inter-word silence at or above ``measure_pauses``'s
+    ``min_gap_seconds`` floor (0.25s default) — a measurement definition, not a
+    judgment about whether any pause is "too long" (Story 20 applies the
+    rubric's ``silence_flag_seconds`` for that). Lead/tail silence before the
+    first and after the last word is excluded: only gaps between words count.
+    Zero/overlapping gaps are not pauses. An empty transcript or a single word
+    leaves all three at zero — nothing to measure, not a judgment.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    count: int = Field(default=0, ge=0, description="number of pauses at or above the floor")
+    total_seconds: float = Field(default=0.0, ge=0, description="sum of all pause gaps")
+    longest_seconds: float = Field(default=0.0, ge=0, description="longest single pause gap")
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> PauseMetrics:
+        return cls.model_validate(data)
+
+
 class VoiceMetrics(BaseModel):
     """Per-answer voice metrics container — the accumulation target on AnswerMeta.
 
@@ -237,6 +263,9 @@ class VoiceMetrics(BaseModel):
     pace: PaceMetrics | None = Field(default=None, description="Story 16: WPM over speaking span")
     fillers: FillerMetrics | None = Field(
         default=None, description="Story 17: filler-word count and rate"
+    )
+    pauses: PauseMetrics | None = Field(
+        default=None, description="Story 18: inter-word silence gaps (count, total, longest)"
     )
 
     def to_dict(self) -> dict:
