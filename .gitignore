@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .env
+models/                       # downloaded MediaPipe Tasks assets (.task)
 data/recordings/
 tests/fixtures/*.mp4
 tests/fixtures/*.wav

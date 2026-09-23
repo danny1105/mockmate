@@ -19,6 +19,7 @@ class TestDefaults:
         assert s.whisper_model == "small"
         assert s.whisper_compute == "int8"
         assert s.video_sample_fps == 5
+        assert s.body_landmarker_model == Path("models/holistic_landmarker.task")
         assert s.rubric_path == Path("docs/rubric.md")
         assert s.target_level == "senior_backend"
         assert s.ollama_host == "http://localhost:11434"
@@ -39,6 +40,12 @@ class TestEnvOverrides:
             ("WHISPER_MODEL", "medium", "whisper_model", "medium"),
             ("WHISPER_COMPUTE", "float16", "whisper_compute", "float16"),
             ("VIDEO_SAMPLE_FPS", "3", "video_sample_fps", 3),
+            (
+                "BODY_LANDMARKER_MODEL",
+                "models/face.task",
+                "body_landmarker_model",
+                Path("models/face.task"),
+            ),
             ("RUBRIC_PATH", "custom/rubric.md", "rubric_path", Path("custom/rubric.md")),
             ("TARGET_LEVEL", "staff", "target_level", "staff"),
             ("OLLAMA_HOST", "http://gpu:11434", "ollama_host", "http://gpu:11434"),
