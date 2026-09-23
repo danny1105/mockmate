@@ -112,8 +112,21 @@ class AnswerMeta(BaseModel):
     voice: VoiceMetrics | None = Field(
         default=None,
         description=(
-            "Epic 4 / Stories 16–19: per-answer voice metrics "
-            "(pace, fillers, pauses, pitch/energy)"
+            "Epic 4 / Stories 16–19: per-answer voice metrics (pace, fillers, pauses, pitch/energy)"
+        ),
+    )
+    landmarks_path: str | None = Field(
+        default=None,
+        description=(
+            "Epic 5 / Story 22a: JSONL path of this answer's sampled landmark "
+            "cache; None until extraction ran. Stories 23–25 re-derive from it."
+        ),
+    )
+    body: BodyMetrics | None = Field(
+        default=None,
+        description=(
+            "Epic 5 / Stories 22a–25: derived-signals accumulator; raw "
+            "landmarks live in the landmarks_path file, never inlined here."
         ),
     )
 
@@ -319,8 +332,7 @@ class VoiceMetrics(BaseModel):
     pitch_energy: PitchEnergyMetrics | None = Field(
         default=None,
         description=(
-            "Story 19: waveform pitch (F0) + energy (RMS) stats — "
-            "reads audio_path, not transcript"
+            "Story 19: waveform pitch (F0) + energy (RMS) stats — reads audio_path, not transcript"
         ),
     )
 
@@ -329,6 +341,74 @@ class VoiceMetrics(BaseModel):
 
     @classmethod
     def from_dict(cls, data: dict) -> VoiceMetrics:
+        return cls.model_validate(data)
+
+
+class Landmark(BaseModel):
+    """One MediaPipe landmark: normalized coordinates in the frame's pixel space.
+
+    Kept free of ge/le bounds — z is rough depth that can drift outside [0, 1].
+    Measurement only, no judgment.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    x: float
+    y: float
+    z: float = Field(default=0.0, description="normalized depth; approximately [0, 1]")
+    visibility: float | None = Field(default=None, ge=0, le=1)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Landmark:
+        return cls.model_validate(data)
+
+
+class FrameLandmarks(BaseModel):
+    """Landmark outputs for one sampled frame (Story 22a) — the analysis unit.
+
+    Detectors that found nothing map to empty lists, not ``None``. Stories
+    23–25 read these from the ``landmarks_path`` cache file, never MediaPipe.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    t_seconds: float = Field(ge=0, description="frame timestamp within the answer segment")
+    face: list[Landmark] = Field(default_factory=list, description="face mesh landmarks")
+    pose: list[Landmark] = Field(default_factory=list, description="body-pose landmarks")
+    left_hand: list[Landmark] = Field(default_factory=list)
+    right_hand: list[Landmark] = Field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> FrameLandmarks:
+        return cls.model_validate(data)
+
+
+class BodyMetrics(BaseModel):
+    """Per-answer body-metrics accumulator — derived signals only (Story 22a).
+
+    Mirrors :class:`VoiceMetrics` as the accumulation target on ``AnswerMeta``.
+    Raw landmarks never live here: they are cached in the ``landmarks_path``
+    JSONL so Stories 23–25 can re-derive signals cheaply when tuning. Holds
+    sampling metadata now; Stories 23/24/25 each add their aggregated field.
+    Measuring only — no idea whether any number is "good" (that is Story 27).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    sample_fps: float = Field(default=0.0, ge=0, description="rate the frames were sampled at")
+    frame_count: int = Field(default=0, ge=0, description="sampled frames in the cache file")
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> BodyMetrics:
         return cls.model_validate(data)
 
 

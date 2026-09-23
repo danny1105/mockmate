@@ -14,8 +14,11 @@ from pydantic import ValidationError
 from mockmate.models import (
     AnswerMeta,
     AnswerResult,
+    BodyMetrics,
     CompetencyScore,
     CompetencyScores,
+    FrameLandmarks,
+    Landmark,
     OverallScore,
     Question,
     RawClip,
@@ -167,6 +170,48 @@ class TestRawClip:
                 end_ts=5.0,
                 video_path="a.webm",
             )
+
+
+class TestBodyLandmarksModels:
+    def make_body_meta(self) -> AnswerMeta:
+        return AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=10.0,
+            audio_path="data/recordings/s_001/a_001.wav",
+            video_path="data/recordings/s_001/a_001.mp4",
+            landmarks_path="data/recordings/s_001/a_001.landmarks.jsonl",
+            body=BodyMetrics(sample_fps=5.0, frame_count=3),
+        )
+
+    def test_landmark_roundtrips_through_dict(self):
+        lm = Landmark(x=0.1, y=0.2, z=-0.01, visibility=0.95)
+        assert Landmark.from_dict(lm.to_dict()) == lm
+
+    def test_frame_roundtrips_through_dict(self):
+        frame = FrameLandmarks(
+            t_seconds=1.25,
+            face=[Landmark(x=0.1, y=0.2, visibility=None)],
+            pose=[],
+            left_hand=[Landmark(x=0.5, y=0.5, z=0.0)],
+        )
+        assert FrameLandmarks.from_dict(frame.to_dict()) == frame
+
+    def test_body_metrics_roundtrips_through_dict(self):
+        metrics = BodyMetrics(sample_fps=5.0, frame_count=3)
+        assert BodyMetrics.from_dict(metrics.to_dict()) == metrics
+
+    def test_answer_meta_holds_body_and_path_and_roundtrips(self):
+        meta = self.make_body_meta()
+        assert meta.landmarks_path and meta.body is not None
+        restored = AnswerMeta.model_validate(meta.model_dump(mode="json"))
+        assert restored == meta
+        assert restored.body.sample_fps == 5.0 and restored.body.frame_count == 3
+
+    def test_json_shape_omits_raw_landmarks(self):
+        data = self.make_body_meta().model_dump(mode="json")
+        assert set(data["body"]) == {"sample_fps", "frame_count"}
 
 
 class TestAnswerResult:
