@@ -113,7 +113,7 @@ class AnswerMeta(BaseModel):
         default=None,
         description=(
             "Epic 4 / Stories 16–19: per-answer voice metrics "
-            "(pace, later fillers/pauses/pitch)"
+            "(pace, fillers, pauses, pitch/energy)"
         ),
     )
 
@@ -251,11 +251,60 @@ class PauseMetrics(BaseModel):
         return cls.model_validate(data)
 
 
+class PitchEnergyMetrics(BaseModel):
+    """Story 19: pitch (F0) and energy (RMS) statistics from the answer waveform.
+
+    The one voice metric that reads the audio file directly (``AnswerMeta.audio_path``),
+    never the transcript. Computed with librosa: ``pyin`` for F0, ``feature.rms``
+    for energy, on the same frame grid. Pitch stats are over *voiced* frames only
+    (a voicing probability gate) and are ``None`` when no frame is voiced —
+    nothing to measure, not a judgment. The energy halves split the RMS frame
+    array by index (first 50% vs second 50%), matching the rubric's
+    ``energy_dropoff_flag`` wording that Story 20 applies. Measurement only;
+    no idea whether any number is "good".
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    duration_seconds: float = Field(default=0.0, ge=0, description="length of the analyzed audio")
+    pitch_mean_hz: float | None = Field(
+        default=None, ge=0, description="mean F0 over voiced frames; None when unvoiced"
+    )
+    pitch_std_hz: float | None = Field(
+        default=None, ge=0, description="F0 variability over voiced frames; None when unvoiced"
+    )
+    pitch_voiced_seconds: float = Field(
+        default=0.0, ge=0, description="duration of voiced frames (F0 detectable)"
+    )
+    energy_mean_rms: float = Field(default=0.0, ge=0, description="mean RMS energy over all frames")
+    energy_std_rms: float = Field(
+        default=0.0, ge=0, description="RMS energy variability over all frames"
+    )
+    energy_half1_rms: float | None = Field(
+        default=None, ge=0, description="mean RMS of the first half of frames"
+    )
+    energy_half2_rms: float | None = Field(
+        default=None, ge=0, description="mean RMS of the second half of frames"
+    )
+    energy_half2_over_half1: float | None = Field(
+        default=None,
+        ge=0,
+        description="half2 / half1; None when half1 is ~0 or half2 is empty",
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> PitchEnergyMetrics:
+        return cls.model_validate(data)
+
+
 class VoiceMetrics(BaseModel):
     """Per-answer voice metrics container — the accumulation target on AnswerMeta.
 
-    Stories 16–20 each add their extraction field here (pace today, then
-    fillers, pauses, pitch); scoring in Story 20 reads the whole container.
+    Stories 16–20 each add their extraction field here (pace, fillers, pauses,
+    pitch/energy); scoring in Story 20 reads the whole container.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -266,6 +315,13 @@ class VoiceMetrics(BaseModel):
     )
     pauses: PauseMetrics | None = Field(
         default=None, description="Story 18: inter-word silence gaps (count, total, longest)"
+    )
+    pitch_energy: PitchEnergyMetrics | None = Field(
+        default=None,
+        description=(
+            "Story 19: waveform pitch (F0) + energy (RMS) stats — "
+            "reads audio_path, not transcript"
+        ),
     )
 
     def to_dict(self) -> dict:

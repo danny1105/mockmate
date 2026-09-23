@@ -36,14 +36,21 @@ Two entry points:
   whether pauses are "too long".
 - :func:`analyze_pauses` — the pause adapter: reads ``AnswerMeta.transcript``,
   returns an updated copy with ``voice.pauses`` set.
+- :func:`measure_pitch_energy` — waveform pitch (F0) + energy (RMS) stats read
+  straight from an answer's ``.wav`` with librosa (Story 19); measurement only,
+  no judgment about whether energy/pitch is "good".
+- :func:`analyze_pitch_energy` — the pitch/energy adapter: reads
+  ``AnswerMeta.audio_path`` (no transcript needed), returns an updated copy with
+  ``voice.pitch_energy`` set.
 
-No pitch or scoring here — those are Stories 19–20.
+No scoring here — that is Story 20.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mockmate.config import get_settings
 from mockmate.models import (
@@ -51,10 +58,14 @@ from mockmate.models import (
     FillerMetrics,
     PaceMetrics,
     PauseMetrics,
+    PitchEnergyMetrics,
     TranscriptionResult,
     VoiceMetrics,
     WordTimestamp,
 )
+
+if TYPE_CHECKING:
+    import numpy as np
 
 # Conservative default fillers: single- and multi-word utterances people lean on
 # while thinking. Deliberately excludes ambiguous words ("like", "well",
@@ -77,6 +88,16 @@ DEFAULT_FILLERS: tuple[str, ...] = (
 # spacing) from real pauses. It is not a scoring threshold; whether a pause is
 # "too long" is Story 20's job, reading the rubric's ``silence_flag_seconds``.
 DEFAULT_MIN_PAUSE_SECONDS: float = 0.25
+
+# Measurement parameters for the waveform analysis (Story 19) — extractor
+# defaults like DEFAULT_MIN_PAUSE_SECONDS, not scoring thresholds (those live in
+# docs/rubric.md and are applied in Story 20).
+DEFAULT_SAMPLE_RATE: int = 22050  # resample to a fixed rate so measurement is format-independent
+DEFAULT_VOICE_FMIN_HZ: float = 75.0  # lower bound of the human vocal band
+DEFAULT_VOICE_FMAX_HZ: float = 600.0  # upper bound of the human vocal band
+DEFAULT_FRAME_LENGTH: int = 2048
+DEFAULT_HOP_LENGTH: int = 512
+DEFAULT_VOICED_THRESHOLD: float = 0.6  # pyin voiced-probability gate for pitch frames
 
 
 def transcribe(
@@ -273,6 +294,118 @@ def analyze_pauses(
     pauses = measure_pauses(meta.transcript, min_gap_seconds=min_gap_seconds)
     voice = (meta.voice or VoiceMetrics()).model_copy(update={"pauses": pauses})
     return meta.model_copy(update={"voice": voice})
+
+
+def measure_pitch_energy(
+    audio_path: str | Path,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    fmin_hz: float = DEFAULT_VOICE_FMIN_HZ,
+    fmax_hz: float = DEFAULT_VOICE_FMAX_HZ,
+    frame_length: int = DEFAULT_FRAME_LENGTH,
+    hop_length: int = DEFAULT_HOP_LENGTH,
+    voiced_threshold: float = DEFAULT_VOICED_THRESHOLD,
+) -> PitchEnergyMetrics:
+    """Extract pitch (F0) + energy (RMS) statistics from ``audio_path`` (Story 19, pure).
+
+    The one voice metric that works on the waveform, not the words: reads the
+    answer's ``.wav`` directly. F0 comes from ``librosa.pyin``, energy from
+    ``librosa.feature.rms`` over the same frame grid. Pitch stats cover voiced
+    frames only (``voiced_prob >= voiced_threshold``) and are ``None`` when
+    nothing is voiced — measurement, not judgment. The energy halves split the
+    frame array by index (first 50% vs second 50%) so Story 20 can apply the
+    rubric's ``energy_dropoff_flag`` comparison directly; the ratio of the two
+    halves is ``None`` when half1 is ~0 or half2 is empty (nothing to compare).
+
+    librosa is imported lazily — the only heavyweight pull in this module,
+    matching the faster-whisper lazy-import pattern.
+
+    Raises :class:`FileNotFoundError` when the segment file does not exist — a
+    vanished source is a real data-loss bug, same stance as ``transcribe``.
+    """
+
+    path = Path(audio_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"no audio segment to analyze: {path}")
+
+    import librosa
+    import numpy as np
+
+    y, sr = librosa.load(str(path), sr=sample_rate, mono=True)
+    if y.size == 0:
+        return PitchEnergyMetrics()
+
+    f0, voiced_prob = _pitch_track(y, sr, fmin_hz, fmax_hz, frame_length, hop_length)
+    rms = librosa.feature.rms(y=y, frame_length=frame_length, hop_length=hop_length)[0]
+
+    frame_seconds = hop_length / sr
+    voiced = np.isfinite(f0) & (voiced_prob >= voiced_threshold)
+    pitch_frames = f0[voiced]
+    voiced_seconds = float(pitch_frames.size) * frame_seconds
+    pitch_mean = round(float(pitch_frames.mean()), 1) if pitch_frames.size else None
+    pitch_std = round(float(pitch_frames.std()), 1) if pitch_frames.size else None
+
+    n_frames = int(rms.size)
+    mean = round(float(rms.mean()), 4) if n_frames else 0.0
+    std = round(float(rms.std()), 4) if n_frames else 0.0
+    split = n_frames // 2
+    half1 = rms[:split]
+    half2 = rms[split:]
+    half1_mean = round(float(half1.mean()), 4) if half1.size else None
+    half2_mean = round(float(half2.mean()), 4) if half2.size else None
+    ratio = (
+        round(float(half2_mean / half1_mean), 3)
+        if half1_mean is not None and half1_mean > 0.0 and half2_mean is not None
+        else None
+    )
+
+    return PitchEnergyMetrics(
+        duration_seconds=round(float(len(y)) / sr, 3),
+        pitch_mean_hz=pitch_mean,
+        pitch_std_hz=pitch_std,
+        pitch_voiced_seconds=round(voiced_seconds, 3),
+        energy_mean_rms=mean,
+        energy_std_rms=std,
+        energy_half1_rms=half1_mean,
+        energy_half2_rms=half2_mean,
+        energy_half2_over_half1=ratio,
+    )
+
+
+def analyze_pitch_energy(meta: AnswerMeta) -> AnswerMeta:
+    """Extract pitch/energy from ``meta.audio_path`` and set ``voice.pitch_energy``.
+
+    Reads the waveform directly — the one voice metric that does not depend on
+    a transcript. Does not mutate ``meta`` (frozen): the caller replaces the
+    entry in ``session.answers`` with the returned copy. Existing ``voice``
+    fields (earlier stories) are preserved.
+    """
+
+    metrics = measure_pitch_energy(meta.audio_path)
+    voice = (meta.voice or VoiceMetrics()).model_copy(update={"pitch_energy": metrics})
+    return meta.model_copy(update={"voice": voice})
+
+
+def _pitch_track(
+    y: np.ndarray,
+    sr: int,
+    fmin_hz: float,
+    fmax_hz: float,
+    frame_length: int,
+    hop_length: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run ``librosa.pyin`` and return ``(f0, voiced_prob)`` frame arrays."""
+    import librosa
+
+    f0, _voiced_flag, voiced_prob = librosa.pyin(
+        y,
+        fmin=fmin_hz,
+        fmax=fmax_hz,
+        sr=sr,
+        frame_length=frame_length,
+        hop_length=hop_length,
+    )
+    return f0, voiced_prob
 
 
 def _normalize(word: str) -> str:
