@@ -165,6 +165,22 @@ class TestAdvanceQuestion:
         assert state.session is None
         assert state.index == 0
 
+    def test_on_complete_fires_only_at_completion(self, state, bank):
+        fired: list[SessionStatus] = []
+        start_interview(state, "senior_backend", bank)
+        for _ in range(2):
+            advance_question(state, on_complete=lambda s: fired.append(s.status))
+        assert fired == []
+        advance_question(state, on_complete=lambda s: fired.append(s.status))
+        assert fired == [SessionStatus.COMPLETED]
+
+    def test_on_complete_not_called_when_session_not_completed(self, state, bank):
+        fired = []
+        start_interview(state, "senior_backend", bank)
+        advance_question(state, on_complete=lambda s: fired.append(s))
+        assert fired == []
+        assert state.session.status is SessionStatus.IN_PROGRESS
+
     def test_view_stays_interactive_until_completed(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(2):

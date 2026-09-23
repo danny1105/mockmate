@@ -350,6 +350,13 @@ class Session(BaseModel):
         ),
     )
     answers: list[AnswerMeta] = Field(default_factory=list)
+    results: list[AnswerResult] = Field(
+        default_factory=list,
+        description=(
+            "Epic 4 / Story 21: per-answer scoring output, written by "
+            "``pipeline.analyze_session``; paired with ``answers`` by index"
+        ),
+    )
     raw_clips: list[RawClip] = Field(
         default_factory=list,
         description="Story 12: raw clips held against answer boundaries; Story 13 converts them",
