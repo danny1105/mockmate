@@ -196,6 +196,35 @@ class PaceMetrics(BaseModel):
         return cls.model_validate(data)
 
 
+class FillerMetrics(BaseModel):
+    """Story 17: filler-word count plus the rate it is built from.
+
+    ``count`` counts single-word and multi-word filler occurrences; ``rate_per_minute``
+    is ``count * 60 / speaking_seconds``, ``None`` when there are no words or the span
+    is empty (nothing to measure, not a judgment). The speaking-span denominator rides
+    along so Story 20's rubric scoring can cite it as evidence.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    count: int = Field(default=0, ge=0, description="filler occurrences in the answer")
+    rate_per_minute: float | None = Field(
+        default=None, ge=0, description="fillers per minute of speaking time"
+    )
+    speaking_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        description="first word start → last word end (same span as pace)",
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> FillerMetrics:
+        return cls.model_validate(data)
+
+
 class VoiceMetrics(BaseModel):
     """Per-answer voice metrics container — the accumulation target on AnswerMeta.
 
@@ -206,6 +235,9 @@ class VoiceMetrics(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     pace: PaceMetrics | None = Field(default=None, description="Story 16: WPM over speaking span")
+    fillers: FillerMetrics | None = Field(
+        default=None, description="Story 17: filler-word count and rate"
+    )
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")
