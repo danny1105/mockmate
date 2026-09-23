@@ -20,8 +20,12 @@ Two entry points:
   tests run hermetic without a model download.
 - :func:`transcribe_answer` — the segment adapter: reads ``AnswerMeta``'s
   audio, returns an updated copy carrying the transcript.
+- :func:`words_per_minute` — pure WPM over a transcript's word timestamps
+  (Story 16); no thresholds or judgment.
+- :func:`analyze_pace` — the pace adapter: reads ``AnswerMeta.transcript``,
+  returns an updated copy with ``voice.pace`` set.
 
-No WPM, fillers, pauses, pitch, or scoring here — those are Stories 16–20.
+No fillers, pauses, pitch, or scoring here — those are Stories 17–20.
 """
 
 from __future__ import annotations
@@ -30,7 +34,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from mockmate.config import get_settings
-from mockmate.models import AnswerMeta, TranscriptionResult, WordTimestamp
+from mockmate.models import (
+    AnswerMeta,
+    PaceMetrics,
+    TranscriptionResult,
+    VoiceMetrics,
+    WordTimestamp,
+)
 
 
 def transcribe(
@@ -75,6 +85,48 @@ def transcribe_answer(
 
     transcript = transcribe(meta.audio_path, model=model, language=language)
     return meta.model_copy(update={"transcript": transcript})
+
+
+def words_per_minute(transcript: TranscriptionResult) -> PaceMetrics:
+    """Compute WPM over the transcript's speaking span (Story 16, pure).
+
+    ``word_count`` is the number of timestamped words; ``speaking_seconds`` is
+    first-word-start → last-word-end, so lead/tail silence and empty runs do
+    not count as speaking time. ``wpm`` is ``word_count * 60 / speaking_seconds``,
+    ``None`` when there are no words or the span is empty — extraction only, no
+    idea whether the pace is "good" (that is Story 20's rubric scoring).
+    """
+
+    if not transcript.words:
+        return PaceMetrics(word_count=0, speaking_seconds=0.0)
+    first_start = min(word.start for word in transcript.words)
+    last_end = max(word.end for word in transcript.words)
+    speaking_seconds = max(0.0, last_end - first_start)
+    metrics = PaceMetrics(
+        word_count=len(transcript.words),
+        speaking_seconds=speaking_seconds,
+    )
+    if speaking_seconds <= 0.0:
+        return metrics
+    wpm = metrics.word_count * 60.0 / speaking_seconds
+    return metrics.model_copy(update={"wpm": round(wpm, 1)})
+
+
+def analyze_pace(meta: AnswerMeta) -> AnswerMeta:
+    """Compute pace from ``meta.transcript`` and return ``meta`` with ``voice.pace`` set.
+
+    Does not mutate ``meta`` (frozen): the caller replaces the entry in
+    ``session.answers`` with the returned copy. Existing ``voice`` fields
+    (later stories) are preserved.
+    """
+
+    if meta.transcript is None:
+        raise ValueError(
+            "cannot analyze pace: answer has no transcript; run transcribe_answer first"
+        )
+    pace = words_per_minute(meta.transcript)
+    voice = (meta.voice or VoiceMetrics()).model_copy(update={"pace": pace})
+    return meta.model_copy(update={"voice": voice})
 
 
 def _flatten(segments, info) -> TranscriptionResult:
