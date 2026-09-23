@@ -31,8 +31,13 @@ Two entry points:
   (Story 17); no thresholds or judgment.
 - :func:`analyze_fillers` — the filler adapter: reads ``AnswerMeta.transcript``,
   returns an updated copy with ``voice.fillers`` set.
+- :func:`measure_pauses` — pure pause extraction from the gaps between a
+  transcript's consecutive word timestamps (Story 18); no judgment about
+  whether pauses are "too long".
+- :func:`analyze_pauses` — the pause adapter: reads ``AnswerMeta.transcript``,
+  returns an updated copy with ``voice.pauses`` set.
 
-No pauses, pitch, or scoring here — those are Stories 18–20.
+No pitch or scoring here — those are Stories 19–20.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from mockmate.models import (
     AnswerMeta,
     FillerMetrics,
     PaceMetrics,
+    PauseMetrics,
     TranscriptionResult,
     VoiceMetrics,
     WordTimestamp,
@@ -65,6 +71,12 @@ DEFAULT_FILLERS: tuple[str, ...] = (
     "kind of",
     "sort of",
 )
+
+# Smallest inter-word silence that counts as a pause. This is a *measurement*
+# floor — it separates speech micro-gaps (whisper's typical sub-0.25s word
+# spacing) from real pauses. It is not a scoring threshold; whether a pause is
+# "too long" is Story 20's job, reading the rubric's ``silence_flag_seconds``.
+DEFAULT_MIN_PAUSE_SECONDS: float = 0.25
 
 
 def transcribe(
@@ -208,6 +220,58 @@ def analyze_fillers(
         )
     filler_metrics = count_fillers(meta.transcript, fillers=fillers)
     voice = (meta.voice or VoiceMetrics()).model_copy(update={"fillers": filler_metrics})
+    return meta.model_copy(update={"voice": voice})
+
+
+def measure_pauses(
+    transcript: TranscriptionResult,
+    *,
+    min_gap_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
+) -> PauseMetrics:
+    """Measure pauses from gaps between consecutive words (Story 18, pure).
+
+    Words are sorted chronologically first (whisper emits them in order, but
+    sorting keeps the math honest against surprises), then each gap
+    ``next.start - prev.end`` between neighbours is measured. A gap at or above
+    ``min_gap_seconds`` counts as a pause: ``count`` is how many qualify,
+    ``total_seconds`` their sum, ``longest_seconds`` the largest single gap.
+    Lead/tail silence before the first and after the last word, and
+    zero/overlapping gaps, never count — the answer's outer silence is not a
+    judged pause here. Measurement only, no idea whether any pause is "too
+    long" (that is Story 20's rubric scoring, ``silence_flag_seconds``).
+    """
+
+    ordered = sorted(transcript.words, key=lambda word: (word.start, word.end))
+    gaps = [
+        next_word.start - prev_word.end
+        for prev_word, next_word in zip(ordered, ordered[1:])
+    ]
+    pauses = [gap for gap in gaps if gap >= min_gap_seconds]
+    return PauseMetrics(
+        count=len(pauses),
+        total_seconds=sum(pauses),
+        longest_seconds=max(pauses) if pauses else 0.0,
+    )
+
+
+def analyze_pauses(
+    meta: AnswerMeta,
+    *,
+    min_gap_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
+) -> AnswerMeta:
+    """Measure pauses in ``meta.transcript`` and return ``meta`` with ``voice.pauses`` set.
+
+    Does not mutate ``meta`` (frozen): the caller replaces the entry in
+    ``session.answers`` with the returned copy. Existing ``voice`` fields
+    (earlier stories) are preserved.
+    """
+
+    if meta.transcript is None:
+        raise ValueError(
+            "cannot analyze pauses: answer has no transcript; run transcribe_answer first"
+        )
+    pauses = measure_pauses(meta.transcript, min_gap_seconds=min_gap_seconds)
+    voice = (meta.voice or VoiceMetrics()).model_copy(update={"pauses": pauses})
     return meta.model_copy(update={"voice": voice})
 
 
