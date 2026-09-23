@@ -1,0 +1,176 @@
+"""Epic 4 / Story 21: pipeline orchestration tests.
+
+Hermetic: the fake whisper model bypasses the real checkpoint, and
+``analyze_session`` is only ever called on a COMPLETED session. The tests verify
+idempotency, converted-segment gating for pitch/energy, result pairing, and
+the background-thread wrapper's return type.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from mockmate import pipeline
+from mockmate.models import (
+    AnswerMeta,
+    AnswerResult,
+    Session,
+    SessionStatus,
+)
+from mockmate.perception import voice
+
+
+def fake_segment(text: str, start: float, end: float, words: list[tuple]) -> SimpleNamespace:
+    return SimpleNamespace(text=text, start=start, end=end, words=words)
+
+
+def fake_word(word: str, start: float, end: float, probability: float | None) -> SimpleNamespace:
+    return SimpleNamespace(word=word, start=start, end=end, probability=probability)
+
+
+def fake_info(language: str | None = "en", duration: float | None = 3.0) -> SimpleNamespace:
+    return SimpleNamespace(language=language, duration=duration)
+
+
+class FakeModel:
+    """Duck-typed whisper engine that records calls."""
+
+    def __init__(self, segments, info=None) -> None:
+        self.segments = list(segments)
+        self.info = info if info is not None else fake_info()
+        self.calls: list[dict] = []
+
+    def transcribe(self, audio_path, *, word_timestamps, language=None):
+        self.calls.append(
+            {"path": audio_path, "word_timestamps": word_timestamps, "language": language}
+        )
+        return iter(self.segments), self.info
+
+
+def meta(
+    *,
+    answer_id: str = "a_001",
+    question_id: str = "q_001",
+    converted: bool = True,
+    audio_path: str = "/media/a_001.wav",
+    video_path: str = "/media/a_001.mp4",
+) -> AnswerMeta:
+    return AnswerMeta(
+        answer_id=answer_id,
+        question_id=question_id,
+        start_ts=0.0,
+        end_ts=10.0,
+        audio_path=audio_path,
+        video_path=video_path,
+        converted=converted,
+    )
+
+
+def completed_session(metas: list[AnswerMeta]) -> Session:
+    return Session(
+        session_id="s_test",
+        role="senior_backend",
+        question_ids=["q_001", "q_002"],
+        status=SessionStatus.COMPLETED,
+        started_at=datetime(2026, 1, 1, 10, 0, 0),
+        completed_at=datetime(2026, 1, 1, 10, 5, 0),
+        answers=list(metas),
+    )
+
+
+class TestAnalyzeAnswer:
+    def test_transcribes_and_fills_voice_metrics(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"fake")
+        m = meta(audio_path=str(wav))
+        model = FakeModel(
+            [
+                fake_segment(
+                    "hello world",
+                    0.0,
+                    1.5,
+                    [fake_word("hello", 0.0, 0.7, 0.8), fake_word("world", 0.7, 1.5, 0.8)],
+                )
+            ]
+        )
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        updated = pipeline.analyze_answer(m, whisper_model=model)
+        assert updated.transcript is not None and updated.transcript.text == "hello world"
+        assert updated.voice is not None and updated.voice.pace is not None
+        assert updated.voice.fillers is not None
+        assert updated.voice.pauses is not None
+        assert model.calls[0]["word_timestamps"] is True
+
+    def test_skips_pitch_energy_for_unconverted(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.webm"
+        wav.write_bytes(b"fake")
+        m = meta(audio_path=str(wav), video_path=str(wav), converted=False)
+        model = FakeModel([fake_segment("hi", 0.0, 0.5, [fake_word("hi", 0.0, 0.5, 0.9)])])
+        calls: list[str] = []
+
+        def fake_pe(path: str):
+            calls.append(path)
+            raise AssertionError("pitch/energy must not run for unconverted segments")
+
+        monkeypatch.setattr(voice, "measure_pitch_energy", fake_pe)
+        updated = pipeline.analyze_answer(m, whisper_model=model)
+        assert calls == []
+        assert updated.converted is False
+        assert updated.voice is not None and updated.voice.pitch_energy is None
+
+    def test_idempotent_when_already_analyzed(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"fake")
+        m = meta(audio_path=str(wav))
+        model1 = FakeModel([fake_segment("a", 0.0, 0.3, [fake_word("a", 0.0, 0.3, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        first = pipeline.analyze_answer(m, whisper_model=model1)
+        model2 = FakeModel([fake_segment("b", 0.0, 0.3, [fake_word("b", 0.0, 0.3, 0.9)])])
+        second = pipeline.analyze_answer(first, whisper_model=model2)
+        assert second.transcript is first.transcript
+        assert len(model1.calls) == 1 and len(model2.calls) == 0
+
+
+class TestAnalyzeSession:
+    def test_requires_completed(self):
+        s = Session(session_id="s", role="senior_backend", status=SessionStatus.IN_PROGRESS)
+        with pytest.raises(ValueError, match="expected 'completed'"):
+            pipeline.analyze_session(s)
+
+    def test_enriches_and_scores_all_answers(self, tmp_path, monkeypatch):
+        wav1 = tmp_path / "a_001.wav"
+        wav2 = tmp_path / "a_002.wav"
+        wav1.write_bytes(b"f")
+        wav2.write_bytes(b"f")
+        s = completed_session(
+            [
+                meta(answer_id="a_001", audio_path=str(wav1)),
+                meta(answer_id="a_002", audio_path=str(wav2)),
+            ]
+        )
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        out = pipeline.analyze_session(s, whisper_model=model)
+        assert out is s
+        assert len(s.results) == 2
+        assert all(isinstance(r, AnswerResult) for r in s.results)
+        assert s.answers[0].transcript is not None
+        assert s.answers[1].transcript is not None
+        assert out.results[0].answer_id == "a_001"
+        assert out.results[1].answer_id == "a_002"
+
+
+class TestBackgroundAnalysis:
+    def test_starts_daemon_thread_and_returns_it(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        s = completed_session([meta(audio_path=str(wav))])
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        th = pipeline.start_background_analysis(s, whisper_model=model)
+        th.join(timeout=5)
+        assert th.daemon is True
+        assert len(s.results) == 1

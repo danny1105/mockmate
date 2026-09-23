@@ -44,6 +44,7 @@ this module only fills the panel inside the caller's Blocks context.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,6 +56,7 @@ from mockmate.capture.segmenter import segment_current_answer
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
+from mockmate.pipeline import start_background_analysis
 
 # Per-question countdown. Presentation-only (not a scoring threshold, so not
 # rubric territory); easy to make configurable later if wanted.
@@ -202,7 +204,11 @@ def start_interview(state: InterviewUIState, role: str, bank: QuestionBank) -> N
     state.seconds_left = QUESTION_SECONDS
 
 
-def advance_question(state: InterviewUIState) -> None:
+def advance_question(
+    state: InterviewUIState,
+    *,
+    on_complete: Callable[[Session], None] | None = None,
+) -> None:
     """Finish the current answer: open the next question or complete the session.
 
     Calls Story 9's ``advance_answer`` — an in-progress session either moves
@@ -214,7 +220,12 @@ def advance_question(state: InterviewUIState) -> None:
     question's clip (if any) is segmented first — converted to ``.wav``+``.mp4``
     and appended to ``session.answers`` via ``capture.segmenter``. The re-encode
     runs synchronously in the click handler (a short local clip takes ~1s on
-    M2); making it non-blocking is an Epic 4+ async concern.
+    M2).
+
+    Epic 4 / Story 21: when this transition completes the session, ``on_complete``
+    is called with it — the app wires ``pipeline.start_background_analysis`` so
+    Whisper analysis begins off the UI thread. ``None`` (unit tests) does
+    nothing, keeping the completion path hermetic.
 
     No-op unless a session is in progress (never raises — the state machine's
     errors surface only in domain-level misuse, unit-tested in ``session.py``).
@@ -224,6 +235,8 @@ def advance_question(state: InterviewUIState) -> None:
         return
     segment_current_answer(session, root=state.recordings_root)
     advance_answer(session)
+    if session.status is SessionStatus.COMPLETED and on_complete is not None:
+        on_complete(session)
     if session.status is SessionStatus.IN_PROGRESS:
         state.index += 1
         state.seconds_left = QUESTION_SECONDS
@@ -324,7 +337,9 @@ def interview_panel(state: InterviewUIState) -> None:
         return to_outputs(render(state, bank))
 
     def on_advance() -> tuple:
-        advance_question(state)
+        # Story 21: completing the session kicks voice analysis onto a
+        # background thread — the Results tab polls until it finishes.
+        advance_question(state, on_complete=start_background_analysis)
         return to_outputs(render(state, bank))
 
     def on_tick() -> tuple:
