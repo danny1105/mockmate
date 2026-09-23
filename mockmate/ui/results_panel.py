@@ -1,22 +1,24 @@
-"""Epic 2 / Story 10 + Epic 3 / Story 14b: the Results tab's summary and segment playback.
+"""Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21: the Results tab.
 
-Replaces the Epic 1 "no results yet" placeholder once a session reaches
-``COMPLETED``: role, questions answered, and total duration, rolled up by
-``mockmate.interview.summary`` (Story 10). Story 14b adds playback of the
-candidate's own recordings straight from ``session.answers`` — each segment's
-``audio_path`` / ``video_path`` feed a ``gr.Audio`` / ``gr.Video`` player
-selected from a dropdown. No analysis, transcription, or scoring — that is
-Epics 4+.
+The tab has two layers now. The Story 10/14b layer is unchanged: a completed
+session's summary (role, questions answered, duration, segment list) plus
+playback of each recorded segment from a dropdown.
 
-Segments that fell back to their raw format (``AnswerMeta.converted == False``)
-are handled gracefully: the raw file (audio muxed in the video track) plays in
-the video player, the audio player is hidden, and the segment's ``format_note``
-explains why.
+Story 21 adds the honest delivery-only picture from ``docs/rubric.md``. Once
+``pipeline.analyze_session`` has written ``session.results``, the body gains a
+"Delivery analysis" section — per answered question: the transcript, the voice
+metrics (WPM, fillers, pauses, energy), Communication (fully scored) and
+Presence (voice-only partial) with their evidence, the three content
+competencies marked **pending LLM (Epic 7)**, and *no* overall number (the
+rollup is Story 32). While Whisper still runs, the section says so; the poll
+``gr.Timer`` created here and wired in ``ui/tabs.py`` repaints it until
+``session.results`` fills. The timer is only *active* while analysis is
+pending, so a settled Results tab stops polling.
 
-Formatting and view logic are pure (``Session`` in, plain strings out) so the
-empty vs. completed branches and the ``converted`` fallback are unit-tested
-without a Blocks context; ``results_panel`` only creates the components the
-shell wires up.
+Formatting and view logic stay pure (``Session`` in, plain strings out) so the
+empty / in-progress / running / complete branches and the ``converted``
+fallback are unit-tested without a Blocks context; ``results_panel`` only
+creates the components the shell wires up.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import gradio as gr
 
 from mockmate.interview.questions import QuestionBank
 from mockmate.interview.summary import SessionSummary, format_duration, summarize
-from mockmate.models import Session, SessionStatus
+from mockmate.models import AnswerMeta, AnswerResult, CompetencyScore, Session, SessionStatus
 
 EMPTY_RESULTS = (
     "No results yet — run an interview first. Per-answer scores, "
@@ -36,13 +38,32 @@ EMPTY_RESULTS = (
 
 PLAYBACK_PROMPT = "_Pick a recorded answer above to replay its segment._"
 
+DELIVERY_HEADING = "## Delivery analysis"
+ANALYSIS_RUNNING = (
+    "_Voice analysis is running in the background — transcripts, metrics, and "
+    "scores will appear here shortly (Whisper takes a moment)._"
+)
+#: Rubric 1–4 band labels (docs/rubric.md prose) — display copy, not thresholds.
+SCORE_LABELS: dict[int, str] = {1: "Strong no", 2: "No / mixed", 3: "Yes", 4: "Strong yes"}
+PENDING_LLM_LINE = (
+    "- **Pending LLM (Epic 7):** Technical Depth · Structure · Ownership — "
+    "content scoring arrives with the LLM layer."
+)
+NO_OVERALL_LINE = (
+    "- **Overall:** not rolled up yet — the delivery rollup lands in Story 32; "
+    "no score is faked here."
+)
+#: Seconds between Results-tab repaints while analysis runs (shell wires it).
+POLL_SECONDS = 2
+
 
 @dataclass(frozen=True)
 class ResultsPanel:
     """The Results body's components, created inside a Blocks context.
 
     ``outputs`` is the ordered list the shell's ``tab.select`` handler updates;
-    ``playback_outputs`` is what the selector change handler populates.
+    ``playback_outputs`` is what the selector change handler populates;
+    ``timer`` is the Story 21 poll clock (``tick`` is wired by the shell).
     """
 
     body: gr.Markdown
@@ -50,6 +71,7 @@ class ResultsPanel:
     note: gr.Markdown
     audio: gr.Audio
     video: gr.Video
+    timer: gr.Timer
     outputs: tuple
     playback_outputs: tuple
 
@@ -70,7 +92,7 @@ class SegmentPlaybackView:
 
 
 def summary_markdown(summary: SessionSummary) -> str:
-    """Render a completed session's summary as Markdown (no scores — Epic 6/7)."""
+    """Render a completed session's summary as Markdown (scores live below)."""
     duration = (
         "—" if summary.duration_seconds is None else format_duration(summary.duration_seconds)
     )
@@ -90,11 +112,79 @@ def summary_markdown(summary: SessionSummary) -> str:
     return "\n".join(lines)
 
 
-def results_markdown(session: Session | None) -> str:
-    """The Results body for ``session``: summary when completed, else the empty state."""
+def analysis_pending(session: Session | None) -> bool:
+    """True while a completed session's voice analysis still has answers to run.
+
+    The shell uses this to keep the poll ``gr.Timer`` active only while the
+    background thread is working; once ``session.results`` is complete the next
+    tick deactivates it.
+    """
+    return (
+        session is not None
+        and session.status is SessionStatus.COMPLETED
+        and bool(session.answers)
+        and len(session.results) < len(session.answers)
+    )
+
+
+def answer_analysis_markdown(
+    index: int,
+    meta: AnswerMeta,
+    result: AnswerResult,
+    *,
+    bank: QuestionBank | None = None,
+) -> str:
+    """One answered question: scores + evidence, honest pending slots, metrics, transcript.
+
+    Delivery-only picture per ``docs/rubric.md``: Communication and Presence are
+    scored (Presence carries its voice-only note), the content competencies are
+    one explicit pending-LLM line, and no overall number is shown — the rollup
+    belongs to Story 32.
+    """
+    question = _question_prompt(bank, meta.question_id)
+    return "\n".join(
+        [
+            f"### {index}. {question}",
+            _competency_line("Communication Clarity", result.competencies.communication),
+            _competency_line("Presence / Confidence", result.competencies.presence),
+            PENDING_LLM_LINE,
+            NO_OVERALL_LINE,
+            f"- **Voice metrics:** {_metrics_line(meta)}",
+            _transcript_block(meta),
+        ]
+    )
+
+
+def analysis_markdown(
+    session: Session | None,
+    bank: QuestionBank | None = None,
+) -> str:
+    """The Delivery analysis section — running notice or per-answer breakdowns.
+
+    Empty (``""``) when there is nothing to analyze: no session, not completed,
+    or no recorded answers. Results still filling in show the running notice
+    instead of a half-empty breakdown.
+    """
+    if session is None or session.status is not SessionStatus.COMPLETED or not session.answers:
+        return ""
+    if analysis_pending(session):
+        return f"{DELIVERY_HEADING}\n\n{ANALYSIS_RUNNING}"
+    blocks = [
+        answer_analysis_markdown(index, meta, result, bank=bank)
+        for index, (meta, result) in enumerate(
+            zip(session.answers, session.results), start=1
+        )
+    ]
+    return "\n\n".join([DELIVERY_HEADING, *blocks])
+
+
+def results_markdown(session: Session | None, bank: QuestionBank | None = None) -> str:
+    """The Results body for ``session``: summary + analysis when completed, else empty."""
     if session is None or session.status is not SessionStatus.COMPLETED:
         return EMPTY_RESULTS
-    return summary_markdown(summarize(session))
+    summary = summary_markdown(summarize(session))
+    analysis = analysis_markdown(session, bank)
+    return f"{summary}\n\n{analysis}" if analysis else summary
 
 
 def answer_choices(session: Session | None, bank: QuestionBank) -> tuple[list, object]:
@@ -153,12 +243,67 @@ def playback_view(
     )
 
 
-def _question_prompt(bank: QuestionBank, question_id: str) -> str:
-    """Short label for a question — its prompt, or the bare id if unknown."""
+def _question_prompt(bank: QuestionBank | None, question_id: str) -> str:
+    """Short label for a question — its prompt, or the bare id if unknown/unbanked."""
+    if bank is None:
+        return question_id
     try:
         return bank.get(question_id).prompt
     except KeyError:
         return question_id
+
+
+def _competency_line(label: str, competency: CompetencyScore) -> str:
+    """One bullet for a competency: score + rubric label, its evidence, its note."""
+    head = f"- **{label}:**"
+    if competency.score is None:
+        return f"{head} _{competency.note or 'not scored'}_"
+    scored = f"{competency.score} — {SCORE_LABELS[competency.score]}"
+    if competency.note:
+        scored += f" _({competency.note})_"
+    evidence = "".join(f"\n  - {line}" for line in competency.evidence)
+    return f"{head} {scored}{evidence}"
+
+
+def _metrics_line(meta: AnswerMeta) -> str:
+    """Raw voice measurements for one answer — numbers only, no judgment."""
+    if meta.voice is None:
+        return "no voice metrics"
+    parts: list[str] = []
+    if meta.voice.pace is not None and meta.voice.pace.wpm is not None:
+        parts.append(f"{meta.voice.pace.wpm} WPM")
+    if meta.voice.fillers is not None:
+        filler = _counted(meta.voice.fillers.count, "filler")
+        if meta.voice.fillers.rate_per_minute is not None:
+            filler += f" ({meta.voice.fillers.rate_per_minute}/min)"
+        parts.append(filler)
+    if meta.voice.pauses is not None:
+        parts.append(
+            f"{_counted(meta.voice.pauses.count, 'pause')} "
+            f"(longest {meta.voice.pauses.longest_seconds}s)"
+        )
+    energy = meta.voice.pitch_energy
+    if energy is not None:
+        line = f"energy {energy.energy_mean_rms} RMS"
+        if energy.energy_half2_over_half1 is not None:
+            line += f" (2nd/1st half {energy.energy_half2_over_half1})"
+        parts.append(line)
+    elif not meta.converted:
+        parts.append("energy n/a (segment not normalized)")
+    else:
+        parts.append("energy n/a")
+    return " · ".join(parts) if parts else "no voice metrics"
+
+
+def _transcript_block(meta: AnswerMeta) -> str:
+    """The answer's transcript in a collapsible ``<details>`` block."""
+    text = meta.transcript.text.strip() if meta.transcript is not None else ""
+    return f"<details>\n<summary>Transcript</summary>\n\n{text or '_no transcript_'}\n</details>"
+
+
+def _counted(count: int, word: str) -> str:
+    """``1 pause`` / ``2 pauses`` — English in the metrics line, nothing more."""
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def to_playback_outputs(
@@ -173,7 +318,7 @@ def to_playback_outputs(
 
 
 def results_panel() -> ResultsPanel:
-    """Build the Results body: summary, an answer selector, and the players."""
+    """Build the Results body: summary, an answer selector, the players, and the poll timer."""
     body = gr.Markdown(results_markdown(None))
     with gr.Column():
         selector = gr.Dropdown(
@@ -185,7 +330,8 @@ def results_panel() -> ResultsPanel:
         with gr.Row():
             audio = gr.Audio(type="filepath", label="Audio", visible=False)
             video = gr.Video(label="Video", visible=False)
-    outputs = (body, selector, audio, video, note)
+    timer = gr.Timer(value=POLL_SECONDS, active=False)
+    outputs = (body, selector, audio, video, note, timer)
     playback_outputs = (audio, video, note)
     return ResultsPanel(
         body=body,
@@ -193,6 +339,7 @@ def results_panel() -> ResultsPanel:
         note=note,
         audio=audio,
         video=video,
+        timer=timer,
         outputs=outputs,
         playback_outputs=playback_outputs,
     )
