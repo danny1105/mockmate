@@ -42,14 +42,14 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 ## Open
 
 ### ISSUE-1 — Raw float precision leaks into Results UI
-- **Status:** Open
+- **Status:** In review
 - **Priority:** Low
 - **Area:** results UI (results_panel.py)
 - **Reported:** 09/23/2026
-- **Started:** —
-- **Updated:** —
-- **Branch:** —
-- **PR:** —
+- **Started:** 09/23/2026
+- **Updated:** 09/23/2026
+- **Branch:** issue-1-float-formatting
+- **PR:** https://github.com/danny1105/mockmate/pull/31
 - **Description:** Voice metrics render with full float precision, e.g. "longest 1.9100000000000001s" and "0.98s". Round durations and derived ratios to a sensible precision (1–2 decimals) at the display layer only — do not change the stored metric values. Verify: complete an interview, open Results, confirm all durations/ratios display as clean numbers (e.g. "1.91s", "energy 0.014 RMS", "half2/half1 1.40").
 - **Notes:** Cosmetic. Introduced/observed after Epic 4 Story 21. Display-only fix; scoring math is correct.
 

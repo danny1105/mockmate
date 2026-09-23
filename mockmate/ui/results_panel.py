@@ -266,33 +266,49 @@ def _competency_line(label: str, competency: CompetencyScore) -> str:
 
 
 def _metrics_line(meta: AnswerMeta) -> str:
-    """Raw voice measurements for one answer — numbers only, no judgment."""
+    """Raw voice measurements for one answer — numbers only, no judgment.
+
+    Floats are rounded for display only (see :func:`_fmt_float`): rates to 1
+    decimal (the stored WPM/filler rate already is), durations and the energy
+    ratio to 2, RMS energy to 3 — raw model values are never changed.
+    """
     if meta.voice is None:
         return "no voice metrics"
     parts: list[str] = []
     if meta.voice.pace is not None and meta.voice.pace.wpm is not None:
-        parts.append(f"{meta.voice.pace.wpm} WPM")
+        parts.append(f"{_fmt_float(meta.voice.pace.wpm, 1)} WPM")
     if meta.voice.fillers is not None:
         filler = _counted(meta.voice.fillers.count, "filler")
         if meta.voice.fillers.rate_per_minute is not None:
-            filler += f" ({meta.voice.fillers.rate_per_minute}/min)"
+            filler += f" ({_fmt_float(meta.voice.fillers.rate_per_minute, 1)}/min)"
         parts.append(filler)
     if meta.voice.pauses is not None:
         parts.append(
             f"{_counted(meta.voice.pauses.count, 'pause')} "
-            f"(longest {meta.voice.pauses.longest_seconds}s)"
+            f"(longest {_fmt_float(meta.voice.pauses.longest_seconds)}s)"
         )
     energy = meta.voice.pitch_energy
     if energy is not None:
-        line = f"energy {energy.energy_mean_rms} RMS"
+        line = f"energy {_fmt_float(energy.energy_mean_rms, 3)} RMS"
         if energy.energy_half2_over_half1 is not None:
-            line += f" (2nd/1st half {energy.energy_half2_over_half1})"
+            line += f" (2nd/1st half {_fmt_float(energy.energy_half2_over_half1)})"
         parts.append(line)
     elif not meta.converted:
         parts.append("energy n/a (segment not normalized)")
     else:
         parts.append("energy n/a")
     return " · ".join(parts) if parts else "no voice metrics"
+
+
+def _fmt_float(value: float, ndigits: int = 2) -> str:
+    """Fixed-precision float string for display — never touches stored values.
+
+    ``f"{value:.2f}"``-style rounding so ``1.9100000000000001`` shows as
+    ``1.91`` and tiny RMS values like ``0.0143`` keep their meaning, at the
+    precision each metric calls for. Trailing zeros/points are kept to match
+    the rubric's documented examples ("half2/half1 1.40").
+    """
+    return f"{value:.{ndigits}f}"
 
 
 def _transcript_block(meta: AnswerMeta) -> str:

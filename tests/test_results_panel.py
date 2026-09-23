@@ -26,6 +26,7 @@ from mockmate.ui.results_panel import (
     EMPTY_RESULTS,
     PLAYBACK_PROMPT,
     SegmentPlaybackView,
+    _metrics_line,
     analysis_markdown,
     analysis_pending,
     answer_choices,
@@ -308,6 +309,50 @@ class TestAnalysisRendering:
         ]
         md = analysis_markdown(s, bank())
         assert "energy n/a (segment not normalized)" in md
+
+    def test_metrics_line_rounds_floats_for_display_only(self):
+        from mockmate.models import (
+            AnswerMeta as AM,
+        )
+        from mockmate.models import (
+            FillerMetrics,
+            PaceMetrics,
+            PauseMetrics,
+            PitchEnergyMetrics,
+            VoiceMetrics,
+        )
+
+        raw_meta = AM(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=10.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+            voice=VoiceMetrics(
+                pace=PaceMetrics(wpm=137.90000000000001, word_count=8, speaking_seconds=3.5),
+                fillers=FillerMetrics(count=2, rate_per_minute=4.14, speaking_seconds=3.5),
+                pauses=PauseMetrics(
+                    count=1, total_seconds=1.9, longest_seconds=1.9100000000000001
+                ),
+                pitch_energy=PitchEnergyMetrics(
+                    energy_mean_rms=0.014300000000000002,
+                    energy_std_rms=0.0,
+                    energy_half1_rms=0.02,
+                    energy_half2_rms=0.028,
+                    energy_half2_over_half1=1.4000000000000001,
+                ),
+            ),
+            transcript=None,
+        )
+        md = _metrics_line(raw_meta)
+        assert "137.9 WPM" in md
+        assert "4.1/min" in md
+        assert "longest 1.91s" in md
+        assert "energy 0.014 RMS" in md
+        assert "2nd/1st half 1.40" in md
+        assert "1.9100000000000001" not in md
+        assert raw_meta.voice.pauses.longest_seconds == 1.9100000000000001
 
 
 class TestResultsPanelBuild:
