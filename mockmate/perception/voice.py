@@ -24,8 +24,15 @@ Two entry points:
   (Story 16); no thresholds or judgment.
 - :func:`analyze_pace` — the pace adapter: reads ``AnswerMeta.transcript``,
   returns an updated copy with ``voice.pace`` set.
+- :func:`speaking_seconds` — the shared speaking-span primitive (Story 16/17):
+  first word start → last word end; used as the denominator for both WPM and
+  filler rate so the two rates are definitionally identical.
+- :func:`count_fillers` — pure filler detection over a transcript's words
+  (Story 17); no thresholds or judgment.
+- :func:`analyze_fillers` — the filler adapter: reads ``AnswerMeta.transcript``,
+  returns an updated copy with ``voice.fillers`` set.
 
-No fillers, pauses, pitch, or scoring here — those are Stories 17–20.
+No pauses, pitch, or scoring here — those are Stories 18–20.
 """
 
 from __future__ import annotations
@@ -36,10 +43,27 @@ from pathlib import Path
 from mockmate.config import get_settings
 from mockmate.models import (
     AnswerMeta,
+    FillerMetrics,
     PaceMetrics,
     TranscriptionResult,
     VoiceMetrics,
     WordTimestamp,
+)
+
+# Conservative default fillers: single- and multi-word utterances people lean on
+# while thinking. Deliberately excludes ambiguous words ("like", "well",
+# "actually", "literally") that are often legitimate — false positives on those
+# would corrupt the measurement more than undercounting discrete fillers.
+DEFAULT_FILLERS: tuple[str, ...] = (
+    "um",
+    "uh",
+    "er",
+    "ah",
+    "hmm",
+    "you know",
+    "i mean",
+    "kind of",
+    "sort of",
 )
 
 
@@ -90,25 +114,21 @@ def transcribe_answer(
 def words_per_minute(transcript: TranscriptionResult) -> PaceMetrics:
     """Compute WPM over the transcript's speaking span (Story 16, pure).
 
-    ``word_count`` is the number of timestamped words; ``speaking_seconds`` is
-    first-word-start → last-word-end, so lead/tail silence and empty runs do
-    not count as speaking time. ``wpm`` is ``word_count * 60 / speaking_seconds``,
-    ``None`` when there are no words or the span is empty — extraction only, no
-    idea whether the pace is "good" (that is Story 20's rubric scoring).
+    ``word_count`` is the number of timestamped words; the speaking span is
+    first-word-start → last-word-end (see :func:`speaking_seconds`), so lead/tail
+    silence and empty runs do not count as speaking time. ``wpm`` is
+    ``word_count * 60 / speaking_seconds``, ``None`` when there are no words or
+    the span is empty — extraction only, no idea whether the pace is "good"
+    (that is Story 20's rubric scoring).
     """
 
     if not transcript.words:
         return PaceMetrics(word_count=0, speaking_seconds=0.0)
-    first_start = min(word.start for word in transcript.words)
-    last_end = max(word.end for word in transcript.words)
-    speaking_seconds = max(0.0, last_end - first_start)
-    metrics = PaceMetrics(
-        word_count=len(transcript.words),
-        speaking_seconds=speaking_seconds,
-    )
-    if speaking_seconds <= 0.0:
+    span = speaking_seconds(transcript)
+    metrics = PaceMetrics(word_count=len(transcript.words), speaking_seconds=span)
+    if span <= 0.0:
         return metrics
-    wpm = metrics.word_count * 60.0 / speaking_seconds
+    wpm = metrics.word_count * 60.0 / span
     return metrics.model_copy(update={"wpm": round(wpm, 1)})
 
 
@@ -127,6 +147,88 @@ def analyze_pace(meta: AnswerMeta) -> AnswerMeta:
     pace = words_per_minute(meta.transcript)
     voice = (meta.voice or VoiceMetrics()).model_copy(update={"pace": pace})
     return meta.model_copy(update={"voice": voice})
+
+
+def speaking_seconds(transcript: TranscriptionResult) -> float:
+    """Speaking-span of a transcript: first word start → last word end (seconds).
+
+    Shared by WPM (Story 16) and filler rate (Story 17) so both rates divide by
+    the exact same span. Returns ``0.0`` for empty transcripts or words that
+    share a single instant — nothing to pace, no division-by-zero.
+    """
+
+    if not transcript.words:
+        return 0.0
+    first_start = min(word.start for word in transcript.words)
+    last_end = max(word.end for word in transcript.words)
+    return max(0.0, last_end - first_start)
+
+
+def count_fillers(
+    transcript: TranscriptionResult,
+    *,
+    fillers: tuple[str, ...] = DEFAULT_FILLERS,
+) -> FillerMetrics:
+    """Detect fillers in ``transcript`` and return count + rate (Story 17, pure).
+
+    Words are normalized (punctuation stripped, lowercased) and scanned with
+    non-overlapping windows matched against each filler phrase, so multi-word
+    fillers ("you know") count once and overlapping repeats ("you know you know")
+    count twice, not three times. ``rate_per_minute`` is over :func:`speaking_seconds`,
+    ``None`` when there are no words or the span is empty — measurement only, no
+    idea whether the rate is "too high" (that is Story 20's rubric scoring).
+    """
+
+    normalized = [_normalize(word.word) for word in transcript.words]
+    phrases = [tuple(filler.split()) for filler in fillers if filler.split()]
+    count = _count_phrase_matches(normalized, phrases)
+    span = speaking_seconds(transcript)
+    metrics = FillerMetrics(count=count, speaking_seconds=span)
+    if count and span > 0.0:
+        rate = count * 60.0 / span
+        return metrics.model_copy(update={"rate_per_minute": round(rate, 1)})
+    return metrics
+
+
+def analyze_fillers(
+    meta: AnswerMeta,
+    *,
+    fillers: tuple[str, ...] = DEFAULT_FILLERS,
+) -> AnswerMeta:
+    """Detect fillers in ``meta.transcript`` and return ``meta`` with ``voice.fillers`` set.
+
+    Does not mutate ``meta`` (frozen): the caller replaces the entry in
+    ``session.answers`` with the returned copy. Existing ``voice`` fields
+    (later stories) are preserved.
+    """
+
+    if meta.transcript is None:
+        raise ValueError(
+            "cannot analyze fillers: answer has no transcript; run transcribe_answer first"
+        )
+    filler_metrics = count_fillers(meta.transcript, fillers=fillers)
+    voice = (meta.voice or VoiceMetrics()).model_copy(update={"fillers": filler_metrics})
+    return meta.model_copy(update={"voice": voice})
+
+
+def _normalize(word: str) -> str:
+    """Lowercase and strip punctuation from a word token for matching."""
+    return word.strip(".,!?;:").lower()
+
+
+def _count_phrase_matches(words: list[str], phrases: list[tuple[str, ...]]) -> int:
+    """Count non-overlapping phrase occurrences in a normalized word list."""
+    count = 0
+    i = 0
+    while i < len(words):
+        for phrase in phrases:
+            if words[i : i + len(phrase)] == list(phrase):
+                count += 1
+                i += len(phrase)
+                break
+        else:
+            i += 1
+    return count
 
 
 def _flatten(segments, info) -> TranscriptionResult:
