@@ -1,17 +1,21 @@
-"""Epic 5 / Story 27a: body-aware Presence scoring tests (eye contact + posture).
+"""Epic 5 / Story 27a + 27b: body-aware Presence scoring tests.
 
 ``score_voice(voice, rubric, body)`` is fed hand-built VoiceMetrics + BodyMetrics
-(eye contact percent, spine-angle frames) so the band-4 gate, the ±1 per-signal
-deltas, the "% frames upright" math, and the degradation paths are verified
-exactly. All thresholds come from the real ``docs/rubric.md`` via the loader.
-Gesture scoring and the Story 27b wiring are covered separately.
+(eye contact percent, spine-angle frames, gesture variance) so the band-4 gate,
+the ±1 per-signal deltas, the "% frames upright" math, the fidget comparison,
+and the degradation paths are verified exactly. All thresholds come from the
+real ``docs/rubric.md`` via the loader — except the fidget tests, which inject a
+calibrated ``fidget_variance_max`` (the real rubric ships it as ``TUNE`` →
+``None``).
 """
 
 from __future__ import annotations
 
 from mockmate.models import (
+    AnswerMeta,
     BodyMetrics,
     EyeContactMetrics,
+    GestureMetrics,
     PauseMetrics,
     PitchEnergyMetrics,
     PostureMetrics,
@@ -74,14 +78,31 @@ def _posture(angles: list[float]) -> PostureMetrics:
     )
 
 
+def _gesture(variance: float | None) -> GestureMetrics:
+    return GestureMetrics(
+        left_movements=[] if variance is None else [0.1] * 10,
+        right_movements=[] if variance is None else [0.1, 0.1],
+        mean_movement=None if variance is None else 0.1,
+        movement_variance=variance,
+        measurable_transitions=0 if variance is None else 12,
+    )
+
+
 def _body(
     *,
     eye: EyeContactMetrics | None = None,
     posture: PostureMetrics | None = None,
+    gesture: GestureMetrics | None = None,
 ) -> BodyMetrics:
     return BodyMetrics(
-        sample_fps=5.0, frame_count=100, eye_contact=eye, posture=posture
+        sample_fps=5.0, frame_count=100, eye_contact=eye, posture=posture, gesture=gesture
     )
+
+
+def _with_fidget(cap: float):
+    """The real rubric ships ``fidget_variance_max = TUNE`` → None; the fidget
+    tests inject a calibrated cap to exercise the comparison."""
+    return type(RUBRIC).from_dict({**RUBRIC.to_dict(), "fidget_variance_max": cap})
 
 
 class TestEyeContact:
@@ -188,3 +209,46 @@ class TestBandFourGate:
         evidence = "\n".join(result.presence.evidence)
         assert "energy steady" in evidence
         assert "eye contact 85%" in evidence
+
+
+class TestGesture:
+    def test_calibrated_controlled_gestures_bonus(self):
+        rubric = _with_fidget(0.05)
+        result = heuristics.score_voice(_steady(), rubric, _body(gesture=_gesture(0.02)))
+
+        assert result.presence.score == 4
+        assert any("<= 0.0500 fidget cap, controlled" in line for line in result.presence.evidence)
+
+    def test_calibrated_fidgety_gestures_penalize(self):
+        rubric = _with_fidget(0.05)
+        result = heuristics.score_voice(_steady(), rubric, _body(gesture=_gesture(0.13)))
+
+        assert result.presence.score == 2
+        assert any("0.1300 (> 0.0500 fidget cap)" in line for line in result.presence.evidence)
+
+    def test_tune_placeholder_is_skipped_not_penalized(self):
+        # real rubric: fidget_variance_max is None (TUNE) → skipped with a note
+        result = heuristics.score_voice(_steady(), RUBRIC, _body(gesture=_gesture(0.13)))
+
+        assert result.presence.score == 3
+        evidence = "\n".join(result.presence.evidence)
+        assert "fidget_variance_max uncalibrated; skipped" in evidence
+
+
+class TestScoreAnswerBody:
+    def test_passes_body_through_to_presence(self):
+        meta = AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=10.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+            voice=_steady(),
+            body=_body(eye=_eye(88.0)),
+        )
+        result = heuristics.score_answer(meta, RUBRIC)
+
+        assert result.competencies.presence.score == 4
+        evidence = "\n".join(result.competencies.presence.evidence)
+        assert "eye contact 88%" in evidence
