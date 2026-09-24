@@ -32,8 +32,10 @@ place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
   copy with ``body.posture`` set, preserving existing fields.
 - :func:`measure_gesture` — pure Story 25a estimator: per-transition wrist
   displacement per hand from the cached hand landmarks, pooled into mean +
-  population variance — no band, no "too fidgety" judgment. (Story 25b wires it
-  through ``analyze_gesture``.)
+  population variance — no band, no "too fidgety" judgment.
+- :func:`analyze_gesture` — the Story 25b adapter: reads ``meta.landmarks_path``
+  via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
+  copy with ``body.gesture`` set, preserving existing fields.
 - :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
   ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
 
@@ -398,6 +400,29 @@ def measure_gesture(frames: list[FrameLandmarks]) -> GestureMetrics:
         movement_variance=variance,
         measurable_transitions=transitions,
     )
+
+
+def analyze_gesture(meta: AnswerMeta) -> AnswerMeta:
+    """Read ``meta.landmarks_path`` and aggregate gesture onto ``body``.
+
+    The Story 25 consumption seam, mirroring :func:`analyze_posture`: reads the
+    cached landmarks through :func:`load_landmarks` — never a MediaPipe re-run —
+    measures, and returns ``meta`` with ``body.gesture`` set. ``meta`` is
+    frozen: the caller replaces the entry in ``session.answers`` with the
+    returned copy; existing ``body`` metadata and the Story 23 ``eye_contact`` /
+    Story 24 ``posture``, voice, and transcript fields are preserved. Raises
+    :class:`ValueError` when the answer has no landmark cache and
+    :class:`FileNotFoundError` when the cache file is missing (data loss, same
+    stance as ``load_landmarks``).
+    """
+
+    if meta.landmarks_path is None:
+        raise ValueError(
+            "cannot analyze gesture: answer has no landmarks; run analyze_landmarks first"
+        )
+    metrics = measure_gesture(load_landmarks(meta.landmarks_path))
+    body = (meta.body or BodyMetrics()).model_copy(update={"gesture": metrics})
+    return meta.model_copy(update={"body": body})
 
 
 def _wrist_displacement(hand_a: list[Landmark], hand_b: list[Landmark]) -> float:

@@ -5,9 +5,9 @@ answer order, and writes the output back onto the live
 :class:`~mockmate.models.Session`:
 
 - :func:`analyze_answer` — one answer: transcribe (Story 15), then the voice
-  metrics (Stories 16–19) and body landmarks + eye contact + posture (Stories
-  22a–24). Idempotent — a stage already present is not recomputed, so re-running
-  a partially analyzed session only fills the gaps.
+  metrics (Stories 16–19) and body landmarks + eye contact + posture + gesture
+  (Stories 22a–25). Idempotent — a stage already present is not recomputed, so
+  re-running a partially analyzed session only fills the gaps.
 - :func:`analyze_session` — the entry point: enriches ``session.answers`` and
   stores one Story 20 :class:`~mockmate.models.AnswerResult` per answer on
   ``session.results`` (index-paired with ``answers``). Mutates the session in
@@ -44,7 +44,12 @@ from __future__ import annotations
 import threading
 
 from mockmate.models import AnswerMeta, Session, SessionStatus
-from mockmate.perception.body import analyze_eye_contact, analyze_landmarks, analyze_posture
+from mockmate.perception.body import (
+    analyze_eye_contact,
+    analyze_gesture,
+    analyze_landmarks,
+    analyze_posture,
+)
 from mockmate.perception.voice import (
     analyze_fillers,
     analyze_pace,
@@ -67,10 +72,10 @@ def analyze_answer(
 
     Order matters: transcription feeds pace/fillers/pauses, pitch/energy reads
     the waveform, and landmarks read the video — each independent once the
-    transcript exists; eye contact and posture re-derive from the cached
-    landmarks (Stories 23–24), never a MediaPipe re-run. Every stage is skipped when its output is
-    already present (``analyze_session`` may be re-run over a partially analyzed
-    session). Doesn't mutate ``meta`` (frozen).
+    transcript exists; eye contact, posture, and gesture re-derive from the
+    cached landmarks (Stories 23–25), never a MediaPipe re-run. Every stage is
+    skipped when its output is already present (``analyze_session`` may be
+    re-run over a partially analyzed session). Doesn't mutate ``meta`` (frozen).
 
     ``whisper_model`` / ``landmarker_engine`` are duck-typed injection seams
     accepted by ``perception.voice.transcribe`` and ``perception.body``
@@ -99,6 +104,10 @@ def analyze_answer(
         current.body is None or current.body.posture is None
     ):
         current = analyze_posture(current)
+    if current.landmarks_path is not None and (
+        current.body is None or current.body.gesture is None
+    ):
+        current = analyze_gesture(current)
     return current
 
 
