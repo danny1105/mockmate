@@ -30,13 +30,15 @@ def _stub_landmarks(monkeypatch):
 
     Marks the answer analyzed by setting ``landmarks_path`` (the pipeline's
     idempotency marker for extraction) and stubs the derived Story 23 eye
-    contact + Story 24 posture stages the same way (idempotency markers:
-    ``body.eye_contact`` / ``body.posture``).
+    contact + Story 24 posture + Story 25 gesture stages the same way
+    (idempotency markers: ``body.eye_contact`` / ``body.posture`` /
+    ``body.gesture``).
     """
 
     records: list[dict] = []
     eye_records: list[dict] = []
     posture_records: list[dict] = []
+    gesture_records: list[dict] = []
 
     def stub(meta, *, engine=None):
         records.append({"meta": meta, "engine": engine})
@@ -49,7 +51,11 @@ def _stub_landmarks(monkeypatch):
         return meta.model_copy(
             update={
                 "body": SimpleNamespace(
-                    sample_fps=5.0, frame_count=3, eye_contact=object(), posture=None
+                    sample_fps=5.0,
+                    frame_count=3,
+                    eye_contact=object(),
+                    posture=None,
+                    gesture=None,
                 )
             }
         )
@@ -59,7 +65,25 @@ def _stub_landmarks(monkeypatch):
         return meta.model_copy(
             update={
                 "body": SimpleNamespace(
-                    sample_fps=5.0, frame_count=3, eye_contact=object(), posture=object()
+                    sample_fps=5.0,
+                    frame_count=3,
+                    eye_contact=object(),
+                    posture=object(),
+                    gesture=None,
+                )
+            }
+        )
+
+    def stub_gesture(meta, **kwargs):
+        gesture_records.append({"meta": meta, "kwargs": kwargs})
+        return meta.model_copy(
+            update={
+                "body": SimpleNamespace(
+                    sample_fps=5.0,
+                    frame_count=3,
+                    eye_contact=object(),
+                    posture=object(),
+                    gesture=object(),
                 )
             }
         )
@@ -67,7 +91,13 @@ def _stub_landmarks(monkeypatch):
     monkeypatch.setattr(pipeline, "analyze_landmarks", stub)
     monkeypatch.setattr(pipeline, "analyze_eye_contact", stub_eye)
     monkeypatch.setattr(pipeline, "analyze_posture", stub_posture)
-    return {"landmarks": records, "eye_contact": eye_records, "posture": posture_records}
+    monkeypatch.setattr(pipeline, "analyze_gesture", stub_gesture)
+    return {
+        "landmarks": records,
+        "eye_contact": eye_records,
+        "posture": posture_records,
+        "gesture": gesture_records,
+    }
 
 
 def fake_segment(text: str, start: float, end: float, words: list[tuple]) -> SimpleNamespace:
@@ -233,6 +263,7 @@ class TestBodyStage:
         assert len(_stub_landmarks["landmarks"]) == 1
         assert len(_stub_landmarks["eye_contact"]) == 1
         assert len(_stub_landmarks["posture"]) == 1
+        assert len(_stub_landmarks["gesture"]) == 1
         assert updated.landmarks_path == "/cache/a_001.landmarks.jsonl"
 
     def test_skips_landmarks_for_unconverted(self, tmp_path, monkeypatch, _stub_landmarks):
@@ -247,6 +278,7 @@ class TestBodyStage:
         assert _stub_landmarks["landmarks"] == []
         assert _stub_landmarks["eye_contact"] == []
         assert _stub_landmarks["posture"] == []
+        assert _stub_landmarks["gesture"] == []
         assert updated.landmarks_path is None
 
     def test_idempotent_across_runs(self, tmp_path, monkeypatch, _stub_landmarks):
@@ -259,6 +291,7 @@ class TestBodyStage:
         assert len(_stub_landmarks["landmarks"]) == 1
         assert len(_stub_landmarks["eye_contact"]) == 1
         assert len(_stub_landmarks["posture"]) == 1
+        assert len(_stub_landmarks["gesture"]) == 1
 
     def test_passes_injected_engine(self, tmp_path, monkeypatch, _stub_landmarks):
         wav = tmp_path / "a_001.wav"
