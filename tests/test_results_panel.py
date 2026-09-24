@@ -1,8 +1,11 @@
-"""Epic 2 / Story 10 + Epic 3 / Story 14b: Results tab rendering tests.
+"""Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21 + Epic 5 / Story 28:
+Results tab rendering tests.
 
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
 without a Blocks context; one build test covers the panel component wiring.
+Story 28 adds the body-metrics line (eye contact, posture, gesture) next to the
+voice metrics and the full voice + body Presence score.
 """
 
 from datetime import datetime
@@ -15,9 +18,13 @@ from mockmate.interview.summary import summarize
 from mockmate.models import (
     AnswerMeta,
     AnswerResult,
+    BodyMetrics,
     CompetencyScore,
     CompetencyScores,
+    EyeContactMetrics,
+    GestureMetrics,
     OverallScore,
+    PostureMetrics,
     Question,
     Session,
     SessionStatus,
@@ -26,6 +33,7 @@ from mockmate.ui.results_panel import (
     EMPTY_RESULTS,
     PLAYBACK_PROMPT,
     SegmentPlaybackView,
+    _body_metrics_line,
     _metrics_line,
     analysis_markdown,
     analysis_pending,
@@ -223,15 +231,43 @@ class TestAnalysisRendering:
                 pace=PaceMetrics(wpm=138.0, word_count=8, speaking_seconds=3.5),
                 fillers=FillerMetrics(count=2, rate_per_minute=4.1, speaking_seconds=3.5),
             ),
+            body=BodyMetrics(
+                sample_fps=5.0,
+                frame_count=100,
+                eye_contact=EyeContactMetrics(
+                    eye_contact_percent=85.0, looked_frames=42, measurable_frames=54
+                ),
+                posture=PostureMetrics(
+                    spine_angles_deg=[3.2, 4.1, 5.0, 6.2, 4.0],
+                    mean_angle_deg=4.5,
+                    measurable_frames=5,
+                ),
+                gesture=GestureMetrics(
+                    left_movements=[0.01, 0.02, 0.03],
+                    right_movements=[0.01, 0.02],
+                    mean_movement=0.02,
+                    movement_variance=0.02,
+                    measurable_transitions=12,
+                ),
+            ),
         )
         result = AnswerResult(
             answer_id="a_001",
             question_id="q_001",
             competencies=CompetencyScores(
                 presence=CompetencyScore(
-                    score=3,
-                    evidence=["energy steady across halves (half2/half1 = 0.95)"],
-                    note="voice-only perspective; body-language signals land in Epic 5",
+                    score=4,
+                    evidence=[
+                        "energy steady across halves (half2/half1 = 0.95)",
+                        "eye contact 85% (>= 60% target)",
+                        "upright in 100% of frames (band <=15 deg)",
+                    ],
+                    note=(
+                        "presence from voice (energy, pauses) + measured body signals "
+                        "(eye contact, posture, gesture); band 4 needs no bad signals and "
+                        "at least one strong measured body signal; unmeasured body signals "
+                        "are never penalized"
+                    ),
                 ),
                 communication=CompetencyScore(score=4, evidence=["WPM 138.0", "4.1 fillers/min"]),
                 technical_depth=CompetencyScore(note="LLM required"),
@@ -260,13 +296,16 @@ class TestAnalysisRendering:
         assert "Delivery analysis" in md
         assert "running in the background" in md
 
-    def test_complete_analysis_shows_scores_and_evidence(self):
+    def test_complete_analysis_shows_full_presence_with_combined_evidence(self):
         md = results_markdown(self.analyzed_session(), bank())
         assert "**Communication Clarity:** 4 — Strong yes" in md
-        assert "**Presence / Confidence:** 3 — Yes" in md
-        assert "voice-only perspective" in md
-        assert "WPM 138.0" in md
+        assert "**Presence / Confidence:** 4 — Strong yes" in md
+        assert "voice-only" not in md
         assert "energy steady across halves" in md
+        assert "eye contact 85% (>= 60% target)" in md
+        assert "upright in 100% of frames (band <=15 deg)" in md
+        assert "measured body signals (eye contact, posture, gesture)" in md
+        assert "**Body metrics:**" in md
 
     def test_pending_llm_and_no_fake_overall(self):
         md = results_markdown(self.analyzed_session(), bank())
@@ -277,6 +316,9 @@ class TestAnalysisRendering:
     def test_metrics_and_transcript_shown(self):
         md = results_markdown(self.analyzed_session(), bank())
         assert "**Voice metrics:** 138.0 WPM · 2 fillers (4.1/min)" in md
+        assert "eye contact 85% (42/54 frames)" in md
+        assert "posture 4.5° mean (100% upright, 5 frames)" in md
+        assert "gesture variance 0.0200 (12 transitions)" in md
         assert "<summary>Transcript</summary>" in md
         assert "Design a rate limiter using a token bucket." in md
 
@@ -309,6 +351,7 @@ class TestAnalysisRendering:
         ]
         md = analysis_markdown(s, bank())
         assert "energy n/a (segment not normalized)" in md
+        assert "body analysis n/a (segment not normalized)" in md
 
     def test_metrics_line_rounds_floats_for_display_only(self):
         from mockmate.models import (
@@ -353,6 +396,100 @@ class TestAnalysisRendering:
         assert "2nd/1st half 1.40" in md
         assert "1.9100000000000001" not in md
         assert raw_meta.voice.pauses.longest_seconds == 1.9100000000000001
+
+
+class TestBodyMetricsRendering:
+    """Story 28: Epic 5's signals beside the voice metrics — honest, no zeros."""
+
+    def meta_with_body(
+        self,
+        body: BodyMetrics | None,
+        *,
+        converted: bool = True,
+    ) -> AnswerMeta:
+        return AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=10.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+            converted=converted,
+            body=body,
+        )
+
+    def test_eye_contact_shows_percent_and_frame_counts(self):
+        body = BodyMetrics(
+            eye_contact=EyeContactMetrics(
+                eye_contact_percent=84.60000000000001, looked_frames=42, measurable_frames=54
+            )
+        )
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "eye contact 85% (42/54 frames)" in line
+        assert "84.6" not in line
+
+    def test_posture_shows_mean_and_upright_share(self):
+        body = BodyMetrics(
+            posture=PostureMetrics(
+                spine_angles_deg=[3.2, 4.1, 5.0, 6.2, 4.0],
+                mean_angle_deg=4.5,
+                measurable_frames=5,
+            )
+        )
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "posture 4.5° mean (100% upright, 5 frames)" in line
+
+    def test_posture_upright_share_uses_rubric_threshold(self):
+        body = BodyMetrics(
+            posture=PostureMetrics(spine_angles_deg=[10.0, 20.0], mean_angle_deg=15.0)
+        )
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "posture 15.0° mean (50% upright, 2 frames)" in line
+
+    def test_posture_mean_falls_back_to_angles(self):
+        body = BodyMetrics(posture=PostureMetrics(spine_angles_deg=[1.0, 2.0]))
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "posture 1.5° mean (100% upright, 2 frames)" in line
+
+    def test_gesture_variance_rounds_raw_precision_for_display(self):
+        body = BodyMetrics(
+            gesture=GestureMetrics(
+                left_movements=[0.01],
+                right_movements=[0.02],
+                mean_movement=0.019999999999999997,
+                movement_variance=0.02000000000000001,
+                measurable_transitions=12,
+            )
+        )
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "gesture variance 0.0200 (12 transitions)" in line
+        assert "0.02000000000000001" not in line
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            BodyMetrics(),
+            BodyMetrics(
+                eye_contact=EyeContactMetrics(),
+                posture=PostureMetrics(),
+                gesture=GestureMetrics(),
+            ),
+        ],
+    )
+    def test_unmeasurable_signals_shown_as_not_measurable(self, body):
+        line = _body_metrics_line(self.meta_with_body(body))
+        assert "eye contact not measurable this answer" in line
+        assert "posture not measurable this answer" in line
+        assert "gesture not measurable this answer" in line
+        assert "0% (" not in line and "0.0000" not in line
+
+    def test_body_none_on_converted_segment_is_honest_not_measured(self):
+        line = _body_metrics_line(self.meta_with_body(None))
+        assert line == "body analysis not measured this answer"
+
+    def test_body_none_on_unconverted_segment_is_na(self):
+        line = _body_metrics_line(self.meta_with_body(None, converted=False))
+        assert line == "body analysis n/a (segment not normalized)"
 
 
 class TestResultsPanelBuild:
