@@ -2,9 +2,11 @@
 __pycache__/
 *.pyc
 .env
-models/                       # downloaded MediaPipe Tasks assets (.task)
+# downloaded MediaPipe Tasks assets (.task)
+models/
 data/recordings/
 tests/fixtures/*.mp4
 tests/fixtures/*.wav
+tests/fixtures/*.landmarks.jsonl
 .DS_Store
 mockmate.egg-info/

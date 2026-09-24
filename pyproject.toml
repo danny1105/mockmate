@@ -7,7 +7,7 @@ dependencies = [
     "gradio>=4.0",
     "faster-whisper>=1.0",   # Metal-accelerated transcription on M2
     "librosa>=0.10",         # audio features (F0, RMS)
-    "mediapipe>=0.10",       # face/pose/hands landmarks
+    "mediapipe~=0.10.35",  # face/pose/hands landmarks — 1.0.x macOS wheel aborts (Metal); see ISSUE-3
     "numpy",
     "pydantic>=2.0",      # typed data model — questions, sessions, per-answer results
     "python-dotenv>=1.0",  # .env config loading (Story 5)

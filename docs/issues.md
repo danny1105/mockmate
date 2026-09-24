@@ -65,6 +65,38 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 - **Description:** Several UI rough edges were noticed during Epic 3 (recording/playback) but not written down at the time. TODO for the human: itemize the specific problems here (each as its own sub-issue or a checklist) before an agent picks this up — an agent should not guess what the problems are. Once itemized, this becomes a focused UI-cleanup task.
 - **Notes:** Placeholder to capture the "too many UI issues" flagged in Epic 3. Fill in specifics before assigning.
 
+### ISSUE-3 — MediaPipe 1.x hard-crashes the app (SIGABRT) in HolisticLandmarker on macOS arm64
+- **Status:** In review
+- **Priority:** High
+- **Area:** perception (body.py) + dependencies
+- **Reported:** 09/24/2026
+- **Started:** 09/24/2026
+- **Updated:** 09/24/2026
+- **Branch:** issue-3-mediapipe-pin
+- **PR:** https://github.com/danny1105/mockmate/pull/41
+- **Description:** Background analysis kills the whole process with SIGABRT (exit 134 — a fatal CHECK, not a catchable Python exception) on the first `HolisticLandmarker.detect_for_video`. Root cause: `pyproject.toml` pins `mediapipe>=0.10` with no upper bound, and pip resolved 1.0.1; the 1.0.x macOS arm64 wheel builds the Metal GPU path into the vision Tasks' detection subgraph while the Python Task runner never registers the Metal service → `graph_service.h:139 Check failed: service_ Service is unavailable` inside `DrishtiMetalHelper initWithCalculatorContext:` → `TensorsToDetectionsCalculator::Open()`. Fix: pin `mediapipe~=0.10.35` (0.10.35 has an official `macosx_11_0_arm64` wheel; the Tasks `HolisticLandmarker` VIDEO API is unchanged in 0.10.x, so `mockmate/perception/body.py` needs no code change). Verify: (1) reinstall; (2) build the engine via `_build_engine` and run one detect on a synthetic frame — must return instead of aborting; (3) full `pytest` suite still green; (4) one real 2–3 min converted segment completes `analyze_session` end-to-end (body stages included) without crashing.
+- **Notes:** Evidence gathered 09/24/2026 before this was written — deliberately not guess-and-checked:
+  - *(b) "force GPU→CPU delegate" is NOT a fix:* reproduced the identical abort with `delegate` unset, with `delegate=Delegate.CPU` explicit, and with the default (which already maps to CPU via `to_ctypes()` → 0). The task-level `BaseOptions.delegate` does not control the subgraph's Metal path.
+  - *(c) thread is NOT the cause:* reproduces identically on the main thread and in the background-analysis thread shape.
+  - *(a) the cv2/av duplicate-`libavdevice` warning is NOT the cause:* reproduces in a process that never imports cv2 or av (pure NumPy frame). It remains a separate real hazard though — `av==18.1.0` + `opencv-python==5.0.0.93` + `opencv-contrib-python==5.0.0.93` (pulled by mediapipe) all bundle libav* — track as a follow-up cleanup, not this crash.
+  - Known upstream regression: multiple projects pin mediapipe ≤ 0.10.35 specifically because 1.0.0/1.0.1 abort on macOS arm64 like this on every delegate and every running mode.
+  - `delegate=Delegate.GPU` yields a catchable Python `RuntimeError` (TFLGpuDelegate Metal buffer bind) — GPU is unsupported on macOS (BaseOptions docstring: "GPU support is currently limited to Ubuntu platforms"); never set it.
+  - 0.10.35's wheel metadata leaves `numpy` and `opencv-contrib-python` unpinned; verify install coexists with our `opencv-python`/`av` pins (the duplicate-libav follow-up may need aligning these).
+  - Verification (09/24/2026, fix applied): repro builds the engine and runs one detect with no abort (`exit 0`); `pytest` 402 passed / 1 skipped; real 141.6 s clip through `analyze_session` completes end-to-end — 708 frames extracted via MediaPipe, full transcription (398 words), voice + scoring produced. Body signals report 0 measurable frames because the synthetic fixture has no human subject (expected); first real-landmark confirmation wants the owner's own 2–3 min recording.
+  - Also fixed while investigating: `.gitignore`'s `models/` line had a trailing `# comment`, which git treats as part of the pattern (comments must start at column 0) — so `models/holistic_landmarker.task` was NOT actually ignored and an accidental `git add .` would commit a 13 MB asset. Line moved to a comment + bare `models/`. Uncommitted in the working tree; pick it up with this issue's PR or the next one touching housekeeping.
+
+### ISSUE-4 — cv2 and av both bundle libavdevice (duplicate FFmpeg symbols)
+- **Status:** Open
+- **Priority:** Low
+- **Area:** dependencies
+- **Reported:** 09/24/2026
+- **Started:** —
+- **Updated:** —
+- **Branch:** —
+- **PR:** —
+- **Description:** At analysis startup, an objc runtime warning fires: cv2 and av (PyAV) both bundle `libavdevice` (and other FFmpeg libs) into the same process, and duplicate symbol tables "may cause mysterious crashes". Current state: `av==18.1.0` installed; `opencv-python` pinned by the project; `mediapipe` pulls `opencv-contrib-python` (a second cv2 namespace) — three overlapping FFmpeg bundles. Not implicated in ISSUE-3's Metal abort (that crash reproduces in a process that never imports cv2 or av), but it is a real race for other decode paths. Verify: no "duplicate libavdevice" runtime warning at app startup or during first analysis. Fix likely: reduce to one FFmpeg provider (drop the redundant opencv variant / pin `av`) when next touching dependencies.
+- **Notes:** Discovered 09/24/2026 while investigating ISSUE-3. Deliberately separate from that crash so each root cause is tracked on its own.
+
 ---
 
 ## Backlog / observations (not yet actionable bugs)
