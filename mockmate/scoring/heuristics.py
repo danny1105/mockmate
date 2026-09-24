@@ -1,5 +1,6 @@
-"""Epic 4 / Story 20b: map voice metrics → Presence (voice-only) + Communication
-scores (1–4) with evidence, per the rubric loaded by ``scoring/rubric.py``.
+"""Epic 4 / Story 20b (Story 27 activation): map voice + body metrics → Presence
+and Communication scores (1–4) with evidence, per the rubric loaded by
+``scoring/rubric.py``.
 
 Thresholds are READ from the loaded :class:`~mockmate.scoring.rubric.Rubric` —
 zero magic numbers here. Content competencies (technical_depth, structure,
@@ -8,9 +9,14 @@ ownership) stay ``score=None`` with ``note="LLM required"`` until Epic 7.
 Conservative, tunable choices (tuning points to revisit on real footage):
 - Communication's band is the **worst** of its measured subscores (WPM,
   fillers/min, long-silence cap).
-- Presence is voice-only (energy trajectory + longest pause), capped at 3 —
-  band 4 needs Epic 5's eye contact/posture/gestures. Missing signals are never
-  penalized; a missing ``VoiceMetrics`` blocks delivery scoring.
+- Presence starts at band 3 and moves ±1 per measurable flag: voice energy
+  trajectory + longest pause, and Epic 5's body signals (eye contact vs
+  ``eye_contact_target`` and "% frames upright" from ``spine_angles_deg`` vs
+  ``posture_angle_ok`` + ``posture_upright_frac``; gesture vs
+  ``fidget_variance_max`` lands in Story 27b). Band 4 needs zero bad signals and
+  at least one strong measured body signal (voice-only stays capped at 3).
+  Missing or unmeasurable signals are never penalized and never block the top
+  score.
 """
 
 from __future__ import annotations
@@ -18,21 +24,30 @@ from __future__ import annotations
 from mockmate.models import (
     AnswerMeta,
     AnswerResult,
+    BodyMetrics,
     CompetencyScore,
     CompetencyScores,
+    EyeContactMetrics,
     OverallScore,
+    PostureMetrics,
     VoiceMetrics,
 )
 from mockmate.scoring.rubric import Rubric
 
 
-def score_voice(voice: VoiceMetrics | None, rubric: Rubric) -> CompetencyScores:
-    """Score the delivery competencies Story 20 can judge from voice metrics.
+def score_voice(
+    voice: VoiceMetrics | None,
+    rubric: Rubric,
+    body: BodyMetrics | None = None,
+) -> CompetencyScores:
+    """Score the delivery competencies Story 20/27 can judge from metrics.
 
-    Communication is fully scored; Presence from the voice-only subset (energy
-    trajectory + pause length). technical_depth / structure / ownership stay
-    ``None`` with ``note="LLM required"`` (Epic 7). ``voice=None`` → both
-    delivery scores ``None`` with ``note="no voice metrics"``.
+    Communication is fully scored; Presence combines voice (energy trajectory +
+    pause length) with Epic 5's body signals when ``body`` is given (see
+    :func:`_score_presence`). Without ``body`` Presence stays voice-only,
+    capped at 3. technical_depth / structure / ownership stay ``None`` with
+    ``note="LLM required"`` (Epic 7). ``voice=None`` → both delivery scores
+    ``None`` with ``note="no voice metrics"``.
     """
 
     content = CompetencyScore(note="LLM required")
@@ -46,7 +61,7 @@ def score_voice(voice: VoiceMetrics | None, rubric: Rubric) -> CompetencyScores:
             ownership=content,
         )
     return CompetencyScores(
-        presence=_score_presence(voice, rubric),
+        presence=_score_presence(voice, rubric, body),
         communication=_score_communication(voice, rubric),
         technical_depth=content,
         structure=content,
@@ -55,10 +70,11 @@ def score_voice(voice: VoiceMetrics | None, rubric: Rubric) -> CompetencyScores:
 
 
 def score_answer(meta: AnswerMeta, rubric: Rubric) -> AnswerResult:
-    """Compose the rubric output contract for an answer from its voice metrics.
+    """Compose the rubric output contract for an answer from its metrics.
 
-    ``overall`` is emitted unscored (``delivery_score=None``): the honest
-    rollup belongs to Story 32's weighted aggregation, not here.
+    ``body`` feeds Presence in Story 27b wiring. ``overall`` is emitted unscored
+    (``delivery_score=None``): the honest rollup belongs to Story 32's weighted
+    aggregation, not here.
     """
 
     return AnswerResult(
@@ -98,16 +114,30 @@ def _score_communication(voice: VoiceMetrics, rubric: Rubric) -> CompetencyScore
     return CompetencyScore(score=min(subscores), evidence=evidence)
 
 
-def _score_presence(voice: VoiceMetrics, rubric: Rubric) -> CompetencyScore:
-    """Presence from the voice-only subset: energy trajectory + longest pause.
+def _score_presence(
+    voice: VoiceMetrics,
+    rubric: Rubric,
+    body: BodyMetrics | None = None,
+) -> CompetencyScore:
+    """Presence from voice (energy trajectory + longest pause) + Epic 5 body
+    signals (eye contact, posture; gesture lands in Story 27b).
 
-    Starts at band 3 ("energy steady") and penalizes measurable flags: energy
-    dropoff in the 2nd half (−1) and a pause over ``silence_flag_seconds`` (−1),
-    floored at 1. Band 4 is out of reach without Epic 5 body signals; the note
-    says so. Missing signals are never penalized.
+    Starts at band 3 ("energy steady") and moves ±1 per measurable flag:
+    - voice penalties: energy dropoff in the 2nd half (−1) and a pause over
+      ``silence_flag_seconds`` (−1);
+    - body signals: eye contact and "% frames upright" (derived from
+      ``spine_angles_deg``) each contribute +1 when at or beyond their rubric
+      target, −1 when below it (see the ``_*_delta`` helpers).
+
+    Band 4 unlocks only with **zero** bad signals (voice or body) **and** at
+    least one strong measured body signal — a voice-only run (no ``body``, or no
+    measurable body signals) therefore stays capped at 3. Missing or unmeasurable
+    signals are never penalized and never block the top score; they contribute
+    nothing.
     """
 
     penalty = 0
+    bonus = 0
     evidence: list[str] = []
 
     if (
@@ -128,12 +158,66 @@ def _score_presence(voice: VoiceMetrics, rubric: Rubric) -> CompetencyScore:
             penalty += 1
             evidence.append(f"long pause {voice.pauses.longest_seconds:.1f}s (> {flag:.1f}s flag)")
 
-    score = max(1, 3 - penalty)
+    if body is not None:
+        for delta, lines in (
+            _eye_contact_delta(body.eye_contact, rubric),
+            _posture_delta(body.posture, rubric),
+        ):
+            if delta > 0:
+                bonus += 1
+            elif delta < 0:
+                penalty += 1
+            evidence.extend(lines)
+
+    raw = 3 - penalty + bonus
+    if penalty == 0 and bonus >= 1:
+        score = min(raw, 4)
+    else:
+        score = min(raw, 3)
+    score = max(1, score)
     return CompetencyScore(
         score=score,
         evidence=evidence,
-        note="voice-only perspective; body-language signals land in Epic 5",
+        note=(
+            "presence from voice (energy, pauses) + measured body signals "
+            "(eye contact, posture); band 4 needs no bad signals and at least "
+            "one strong measured body signal; unmeasured body signals are "
+            "never penalized"
+        ),
     )
+
+
+def _eye_contact_delta(
+    eye: EyeContactMetrics | None, rubric: Rubric
+) -> tuple[int, list[str]]:
+    """Eye-contact contribution: +1 at/above target, −1 below, 0 when unmeasurable."""
+    if eye is None or eye.eye_contact_percent is None:
+        return 0, []
+    target_pct = _required(rubric.eye_contact_target, "eye_contact_target") * 100
+    pct, target = eye.eye_contact_percent, _num(target_pct)
+    if pct >= target_pct:
+        return 1, [f"eye contact {pct:.0f}% (>= {target}% target)"]
+    return -1, [f"eye contact {pct:.0f}% (< {target}% target)"]
+
+
+def _posture_delta(posture: PostureMetrics | None, rubric: Rubric) -> tuple[int, list[str]]:
+    """Posture contribution from "% frames upright" (spine angle ≤ tolerance).
+
+    The band (which frames count as upright, and how many are enough) is read
+    from the rubric — ``posture_angle_ok`` and ``posture_upright_frac`` — never
+    hardcoded here.
+    """
+    if posture is None or not posture.spine_angles_deg:
+        return 0, []
+    ok = _required(rubric.posture_angle_ok, "posture_angle_ok")
+    need = _required(rubric.posture_upright_frac, "posture_upright_frac")
+    upright = sum(1 for deg in posture.spine_angles_deg if deg <= ok) / len(
+        posture.spine_angles_deg
+    )
+    pct = upright * 100
+    if upright >= need:
+        return 1, [f"upright in {pct:.0f}% of frames (band <={_num(ok)} deg)"]
+    return -1, [f"upright in only {pct:.0f}% of frames (band <={_num(ok)} deg)"]
 
 
 def _wpm_score(wpm: float, rubric: Rubric) -> tuple[int, str]:

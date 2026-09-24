@@ -46,6 +46,7 @@ raw signals  ──►  competency score (1–4)  ──►  persona-voiced revi
 **Default thresholds (machine-read by `scoring/rubric.py` — tune here, never in code):**
 - `eye_contact_target = 0.60`
 - `posture_angle_ok = 15`  (degrees each side of upright)
+- `posture_upright_frac = 0.7`  (share of frames inside `posture_angle_ok` counting as "upright, stable posture")
 - `fidget_variance_max = TUNE` (calibrate on baseline clips)
 - `energy_dropoff_ratio = 0.7`  (flag if 2nd-half RMS < 0.7 × 1st-half RMS)
 

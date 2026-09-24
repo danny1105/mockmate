@@ -56,6 +56,7 @@ class Rubric(BaseModel):
     # Presence — voice (Story 20) + body (Epic 5)
     eye_contact_target: float | None = None
     posture_angle_ok: float | None = None
+    posture_upright_frac: float | None = None
     fidget_variance_max: float | None = None
     energy_dropoff_ratio: float | None = None
 

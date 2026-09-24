@@ -150,11 +150,12 @@ class TestPresence:
 
         assert result.presence.score == 3
 
-    def test_note_explains_voice_only_scope(self):
+    def test_note_explains_body_aware_scope(self):
         result = heuristics.score_voice(_voice(pitch_energy=_pitch(0.95)), RUBRIC)
 
         assert result.presence.note is not None
-        assert "voice-only" in result.presence.note
+        assert "body signals" in result.presence.note
+        assert "never penalized" in result.presence.note
 
 
 class TestScoreVoice:

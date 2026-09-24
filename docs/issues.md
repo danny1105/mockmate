@@ -72,6 +72,7 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 These are calibration/tuning notes to revisit with real interview data — NOT bugs to fix now.
 Promote one to an `Open` ISSUE only after deciding it needs a change.
 
+- **Epic 5, Story 26 (expression / OpenFace Action Units) — deliberately skipped (closed decision, not a pending task).** Least-reliable body signal (needs add-on solver + calibration; OpenFace is not in the stack) and Presence is already covered by eye-contact + posture + gesture + voice energy (Story 27). Revisit only if Presence feels thin after several real interviews. Decided 09/24/2026 when Story 27 went in.
 - **Conservative Communication banding.** Scoring uses "worst signal drives the band" (min of subscores). Observed effect: a single slightly-off signal (e.g. 99 WPM, just under the 110 band-3 floor) caps Communication at 2 even when fillers/pauses are clean. May be too harsh; revisit after several real interviews — possible alternatives: averaging subscores, or a softer floor. Tuning point flagged at Epic 4 Story 20. (Threshold knobs live in `docs/rubric.md`.)
 - **Short-answer metric volatility.** Very short answers (~20s) make per-minute rates (fillers/min especially) and WPM swing widely and read as less meaningful. Not a bug — just don't over-read scores from short test answers. Re-evaluate with 1–2 minute real answers.
 
