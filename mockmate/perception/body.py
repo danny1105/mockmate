@@ -18,10 +18,16 @@ place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
   light :class:`~mockmate.models.BodyMetrics` (metadata only). Uses the
   configured Tasks-API engine (``Settings.body_landmarker_model``) and
   ``Settings.video_sample_fps`` by default, both injectable for tests.
+- :func:`measure_eye_contact` — pure Story 23 estimator: classifies each cached
+  frame's head orientation as looking at the camera (horizontal + vertical
+  face-mesh proxies) and aggregates to an eye_contact_percent.
+- :func:`analyze_eye_contact` — the Story 23 adapter: reads ``meta.landmarks_path``
+  via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
+  copy with ``body.eye_contact`` set, preserving existing fields.
 - :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
   ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
 
-No scoring here — that is Story 27.
+No scoring here — that is Story 27 (the rubric's ``eye_contact_target``).
 """
 
 from __future__ import annotations
@@ -31,11 +37,33 @@ from functools import lru_cache
 from pathlib import Path
 
 from mockmate.config import get_settings
-from mockmate.models import AnswerMeta, BodyMetrics, FrameLandmarks, Landmark
+from mockmate.models import AnswerMeta, BodyMetrics, EyeContactMetrics, FrameLandmarks, Landmark
 
 # Measurement default for frame resampling, matching ``Settings.video_sample_fps``.
 # AGENTS.md: never process every frame. Not a scoring threshold.
 DEFAULT_SAMPLE_FPS: float = 5.0
+
+# Face-mesh indices the eye-contact estimator reads (Story 23). Stable across
+# MediaPipe's 468- and 478-point face meshes: nose tip + the two eye corners.
+_FACE_NOSE_TIP: int = 1
+_FACE_EYE_LEFT_OUTER: int = 33
+_FACE_EYE_RIGHT_OUTER: int = 263
+
+# Eye-to-eye width below which the normalized offsets are unstable: unmeasurable.
+_MIN_EYE_WIDTH: float = 1e-4
+
+# Story 23 head-orientation estimate: *measurement* definitions (like
+# ``DEFAULT_MIN_PAUSE_SECONDS``), never scoring thresholds (that is Story 27 via
+# the rubric's ``eye_contact_target``). Each is normalized by eye-to-eye width
+# (scale-invariant); looking at the camera requires BOTH axes in tolerance:
+# - horizontal: the nose drifts at most ``DEFAULT_MAX_NOSE_OFFSET_X`` eye widths
+#   off the eye-midpoint (catches turning left/right).
+# - vertical: the nose sits at most ``DEFAULT_MAX_NOSE_DROP_Y`` eye widths below
+#   the eye line — one-sided, catching the dominant failure of pitching down at
+#   notes. Up at the ceiling is rare, and a lower bound is where per-face
+#   geometry varies most — verify on fixture clips.
+DEFAULT_MAX_NOSE_OFFSET_X: float = 0.1
+DEFAULT_MAX_NOSE_DROP_Y: float = 1.0
 
 
 def extract_landmarks(
@@ -155,6 +183,100 @@ def analyze_landmarks(
     write_landmarks(frames, path)
     body = BodyMetrics(sample_fps=sample_fps, frame_count=len(frames))
     return meta.model_copy(update={"landmarks_path": str(path), "body": body})
+
+
+def measure_eye_contact(
+    frames: list[FrameLandmarks],
+    *,
+    max_nose_offset_x: float = DEFAULT_MAX_NOSE_OFFSET_X,
+    max_nose_drop_y: float = DEFAULT_MAX_NOSE_DROP_Y,
+) -> EyeContactMetrics:
+    """Classify each sampled frame's head orientation (Story 23, pure).
+
+    A frame is *measurable* only when its face mesh carries the nose tip and
+    both eye outer corners with a non-degenerate eye-to-eye width; any other
+    frame (no face, partial, tiny) is excluded from the denominator — nothing to
+    measure, not a judgment. Looking at the camera requires both axes in
+    tolerance, each normalized by eye width:
+
+    - ``abs(nose.x - eye_mid.x) / width <= max_nose_offset_x`` — not turned.
+    - ``(nose.y - eye_mid.y) / width <= max_nose_drop_y`` — not pitched down
+      at notes/keyboard; one-sided (upward pitch is not flagged).
+
+    ``eye_contact_percent`` is ``looked / measurable * 100`` rounded to one
+    decimal, ``None`` when nothing was measurable; ``looked_frames`` /
+    ``measurable_frames`` are the supporting counts Story 27 cites as evidence.
+    Head-orientation proxy for gaze, not true iris gaze — measuring only, no
+    idea whether the percentage is "good" (that is Story 27's rubric scoring).
+    """
+
+    measurable = 0
+    looked = 0
+    for frame in frames:
+        looking = _eye_contact_frame(frame, max_nose_offset_x, max_nose_drop_y)
+        if looking is None:
+            continue
+        measurable += 1
+        if looking:
+            looked += 1
+    percent = round(looked * 100.0 / measurable, 1) if measurable else None
+    return EyeContactMetrics(
+        eye_contact_percent=percent,
+        looked_frames=looked,
+        measurable_frames=measurable,
+    )
+
+
+def analyze_eye_contact(
+    meta: AnswerMeta,
+    *,
+    max_nose_offset_x: float = DEFAULT_MAX_NOSE_OFFSET_X,
+    max_nose_drop_y: float = DEFAULT_MAX_NOSE_DROP_Y,
+) -> AnswerMeta:
+    """Read ``meta.landmarks_path`` and aggregate eye contact onto ``body``.
+
+    The Story 23 consumption seam, mirroring the Epic 4 adapters: reads the
+    cached landmarks through :func:`load_landmarks` — never a MediaPipe re-run —
+    measures, and returns ``meta`` with ``body.eye_contact`` set. ``meta`` is
+    frozen: the caller replaces the entry in ``session.answers`` with the
+    returned copy; existing ``body`` metadata and voice/transcript fields are
+    preserved. Raises :class:`ValueError` when the answer has no landmark cache
+    and :class:`FileNotFoundError` when the cache file is missing (data loss,
+    same stance as ``load_landmarks``).
+    """
+
+    if meta.landmarks_path is None:
+        raise ValueError(
+            "cannot analyze eye contact: answer has no landmarks; run analyze_landmarks first"
+        )
+    metrics = measure_eye_contact(
+        load_landmarks(meta.landmarks_path),
+        max_nose_offset_x=max_nose_offset_x,
+        max_nose_drop_y=max_nose_drop_y,
+    )
+    body = (meta.body or BodyMetrics()).model_copy(update={"eye_contact": metrics})
+    return meta.model_copy(update={"body": body})
+
+
+def _eye_contact_frame(
+    frame: FrameLandmarks,
+    max_nose_offset_x: float,
+    max_nose_drop_y: float,
+) -> bool | None:
+    """Per-frame looking-at-camera test; ``None`` marks the frame unmeasurable."""
+    if len(frame.face) <= _FACE_EYE_RIGHT_OUTER:
+        return None
+    nose = frame.face[_FACE_NOSE_TIP]
+    left_eye = frame.face[_FACE_EYE_LEFT_OUTER]
+    right_eye = frame.face[_FACE_EYE_RIGHT_OUTER]
+    width = abs(right_eye.x - left_eye.x)
+    if width < _MIN_EYE_WIDTH:
+        return None
+    mid_x = (left_eye.x + right_eye.x) / 2.0
+    mid_y = (left_eye.y + right_eye.y) / 2.0
+    offset_x = abs(nose.x - mid_x) / width
+    drop_y = (nose.y - mid_y) / width
+    return offset_x <= max_nose_offset_x and drop_y <= max_nose_drop_y
 
 
 def _landmarks_path_for(video_path: str | Path) -> Path:

@@ -29,10 +29,12 @@ def _stub_landmarks(monkeypatch):
     """Replace the real landmark stage; record (meta, engine) per call.
 
     Marks the answer analyzed by setting ``landmarks_path`` (the pipeline's
-    idempotency marker), so the body stage runs exactly once per answer.
+    idempotency marker for extraction) and stubs the derived Story 23 eye
+    contact stage the same way (idempotency marker: ``body.eye_contact``).
     """
 
     records: list[dict] = []
+    eye_records: list[dict] = []
 
     def stub(meta, *, engine=None):
         records.append({"meta": meta, "engine": engine})
@@ -40,8 +42,17 @@ def _stub_landmarks(monkeypatch):
             update={"landmarks_path": f"/cache/{meta.answer_id}.landmarks.jsonl"}
         )
 
+    def stub_eye(meta, **kwargs):
+        eye_records.append({"meta": meta, "kwargs": kwargs})
+        return meta.model_copy(
+            update={
+                "body": SimpleNamespace(sample_fps=5.0, frame_count=3, eye_contact=object())
+            }
+        )
+
     monkeypatch.setattr(pipeline, "analyze_landmarks", stub)
-    return records
+    monkeypatch.setattr(pipeline, "analyze_eye_contact", stub_eye)
+    return {"landmarks": records, "eye_contact": eye_records}
 
 
 def fake_segment(text: str, start: float, end: float, words: list[tuple]) -> SimpleNamespace:
@@ -204,7 +215,8 @@ class TestBodyStage:
         model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
         monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
         updated = pipeline.analyze_answer(meta(audio_path=str(wav)), whisper_model=model)
-        assert len(_stub_landmarks) == 1
+        assert len(_stub_landmarks["landmarks"]) == 1
+        assert len(_stub_landmarks["eye_contact"]) == 1
         assert updated.landmarks_path == "/cache/a_001.landmarks.jsonl"
 
     def test_skips_landmarks_for_unconverted(self, tmp_path, monkeypatch, _stub_landmarks):
@@ -216,7 +228,8 @@ class TestBodyStage:
             meta(audio_path=str(wav), video_path=str(wav), converted=False),
             whisper_model=model,
         )
-        assert _stub_landmarks == []
+        assert _stub_landmarks["landmarks"] == []
+        assert _stub_landmarks["eye_contact"] == []
         assert updated.landmarks_path is None
 
     def test_idempotent_across_runs(self, tmp_path, monkeypatch, _stub_landmarks):
@@ -226,7 +239,8 @@ class TestBodyStage:
         monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
         first = pipeline.analyze_answer(meta(audio_path=str(wav)), whisper_model=model)
         pipeline.analyze_answer(first, whisper_model=model)
-        assert len(_stub_landmarks) == 1
+        assert len(_stub_landmarks["landmarks"]) == 1
+        assert len(_stub_landmarks["eye_contact"]) == 1
 
     def test_passes_injected_engine(self, tmp_path, monkeypatch, _stub_landmarks):
         wav = tmp_path / "a_001.wav"
@@ -237,4 +251,4 @@ class TestBodyStage:
         pipeline.analyze_answer(
             meta(audio_path=str(wav)), whisper_model=model, landmarker_engine=fake_engine
         )
-        assert _stub_landmarks[0]["engine"] is fake_engine
+        assert _stub_landmarks["landmarks"][0]["engine"] is fake_engine

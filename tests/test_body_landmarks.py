@@ -148,7 +148,7 @@ class TestAnalyzeLandmarks:
         engine = FakeEngine(mm_result(face=[mm_lm(0.1, 0.2)]))
         updated = body.analyze_landmarks(meta(clip), engine=engine, sample_fps=5.0)
         dumped = updated.body.to_dict()
-        assert set(dumped) == {"sample_fps", "frame_count"}
+        assert set(dumped) == {"sample_fps", "frame_count", "eye_contact"}
         raw = (tmp_path / "a_001.landmarks.jsonl").read_text().splitlines()
         assert len(raw) == updated.body.frame_count
 

@@ -5,9 +5,9 @@ answer order, and writes the output back onto the live
 :class:`~mockmate.models.Session`:
 
 - :func:`analyze_answer` — one answer: transcribe (Story 15), then the voice
-  metrics (Stories 16–19) and body landmarks (Stories 22a–22b). Idempotent —
-  a stage already present is not recomputed, so re-running a partially
-  analyzed session only fills the gaps.
+  metrics (Stories 16–19) and body landmarks + eye contact (Stories 22a–23).
+  Idempotent — a stage already present is not recomputed, so re-running a
+  partially analyzed session only fills the gaps.
 - :func:`analyze_session` — the entry point: enriches ``session.answers`` and
   stores one Story 20 :class:`~mockmate.models.AnswerResult` per answer on
   ``session.results`` (index-paired with ``answers``). Mutates the session in
@@ -44,7 +44,7 @@ from __future__ import annotations
 import threading
 
 from mockmate.models import AnswerMeta, Session, SessionStatus
-from mockmate.perception.body import analyze_landmarks
+from mockmate.perception.body import analyze_eye_contact, analyze_landmarks
 from mockmate.perception.voice import (
     analyze_fillers,
     analyze_pace,
@@ -67,8 +67,9 @@ def analyze_answer(
 
     Order matters: transcription feeds pace/fillers/pauses, pitch/energy reads
     the waveform, and landmarks read the video — each independent once the
-    transcript exists. Every stage is skipped when its output is already
-    present (``analyze_session`` may be re-run over a partially analyzed
+    transcript exists; eye contact re-derives from the cached landmarks (Story
+    23), never a MediaPipe re-run. Every stage is skipped when its output is
+    already present (``analyze_session`` may be re-run over a partially analyzed
     session). Doesn't mutate ``meta`` (frozen).
 
     ``whisper_model`` / ``landmarker_engine`` are duck-typed injection seams
@@ -90,6 +91,10 @@ def analyze_answer(
         current = analyze_pitch_energy(current)
     if current.converted and current.landmarks_path is None:
         current = analyze_landmarks(current, engine=landmarker_engine)
+    if current.landmarks_path is not None and (
+        current.body is None or current.body.eye_contact is None
+    ):
+        current = analyze_eye_contact(current)
     return current
 
 
