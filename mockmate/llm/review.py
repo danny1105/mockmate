@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import json
 
-from mockmate.llm.client import LLMClient, LLMError
-from mockmate.models import CompetencyScore
-from mockmate.scoring.rubric import Rubric
+from mockmate.llm.client import LLMClient, LLMError, get_client
+from mockmate.models import AnswerMeta, CompetencyScore, LLMContentScores
+from mockmate.scoring.rubric import Rubric, get_rubric
 
 #: Shared grader system prompt: bands-only, transcript-only, JSON-only reply.
 #: The competency's own band table goes in the user prompt (see :func:`_band_prompt`).
@@ -59,6 +59,35 @@ def score_ownership(
 ) -> CompetencyScore:
     """Score Ownership/Seniority (I-vs-we, decisions owned) from the transcript."""
     return _score_competency("ownership", transcript, rubric, client)
+
+
+def score_content(
+    meta: AnswerMeta,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+) -> AnswerMeta:
+    """Pipeline stage (Story 39c): LLM-score one answer's content.
+
+    Pure — returns an updated ``AnswerMeta`` (frozen, so a ``model_copy``) or the
+    very same object. Needs a non-empty transcript (nothing to grade without one)
+    and only writes ``llm_content`` when at least one competency *actually
+    scored*: a down server / unparseable output leaves the answer untouched, so
+    a later re-run of ``analyze_session`` retries. ``client=None`` → the cached
+    default :func:`get_client`, mirroring how pipeline stages default
+    ``whisper_model``.
+    """
+    if meta.transcript is None or not meta.transcript.text.strip():
+        return meta
+    engine = client or get_client()
+    loaded = rubric or get_rubric()
+    scores = LLMContentScores(
+        structure=score_structure(meta.transcript.text, loaded, engine),
+        ownership=score_ownership(meta.transcript.text, loaded, engine),
+    )
+    if scores.structure.score is None and scores.ownership.score is None:
+        return meta
+    return meta.model_copy(update={"llm_content": scores})
 
 
 def _score_competency(

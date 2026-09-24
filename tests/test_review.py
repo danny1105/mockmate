@@ -1,12 +1,12 @@
-"""Epic 7 / Story 39b: LLM content-scoring unit tests — hermetic fake client.
+"""Epic 7 / Story 39b+c: LLM content-scoring tests — hermetic fake client.
 
 The fake client answers out-of-band (no network, no model) with either a canned
 completion string or an exception, so every happy path and every degradation path
 is exercised exactly: both competencies score with evidence, the prompt carries
 the rubric's band text verbatim (the "bands from the rubric, not the prompt"
-guarantee), and any LLM failure stays pending — score=None, never a raise.
-
-The ``score_content`` pipeline stage atop these scorers is Story 39c's wiring PR.
+guarantee), any LLM failure stays pending — score=None, never a raise — and the
+Story 39c ``score_content`` stage writes ``AnswerMeta.llm_content`` only when at
+least one competency scored (so a down-server run is retried).
 """
 
 from __future__ import annotations
@@ -17,9 +17,11 @@ from mockmate.llm.client import LLMError
 from mockmate.llm.review import (
     _band_prompt,
     _parse_score_response,
+    score_content,
     score_ownership,
     score_structure,
 )
+from mockmate.models import AnswerMeta, TranscriptionResult
 from mockmate.scoring.rubric import Rubric
 
 
@@ -61,6 +63,18 @@ def sample_rubric() -> Rubric:
 
 def scored() -> dict:
     return {"score": 4, "evidence": ["frames the problem", "states the outcome"]}
+
+
+def meta_with_transcript(text: str = "We shipped the migration.") -> AnswerMeta:
+    return AnswerMeta(
+        answer_id="a_001",
+        question_id="q_001",
+        start_ts=0.0,
+        end_ts=10.0,
+        audio_path="/media/a_001.wav",
+        video_path="/media/a_001.mp4",
+        transcript=TranscriptionResult(text=text),
+    )
 
 
 class TestStructureAndOwnership:
@@ -164,3 +178,67 @@ class TestBandPrompt:
 
         assert "Signals to weigh" not in prompt
         assert "t" in prompt
+
+
+class TestScoreContent:
+    def test_enriches_meta_when_scored(self):
+        meta = meta_with_transcript()
+        client = FakeClient(json.dumps(scored()))
+
+        updated = score_content(meta, client=client, rubric=sample_rubric())
+
+        assert updated.llm_content is not None
+        assert updated.llm_content.structure.score == 4
+        assert updated.llm_content.ownership.score == 4
+        assert updated is not meta  # model_copy, original untouched
+        assert meta.llm_content is None
+
+    def test_skips_without_transcript(self):
+        meta = AnswerMeta(
+            answer_id="a_001",
+            question_id="q_001",
+            start_ts=0.0,
+            end_ts=10.0,
+            audio_path="/media/a_001.wav",
+            video_path="/media/a_001.mp4",
+        )
+        client = FakeClient(json.dumps(scored()))
+
+        assert score_content(meta, client=client, rubric=sample_rubric()) is meta
+        assert client.prompts == []
+
+    def test_leaves_meta_unchanged_when_all_pending(self):
+        meta = meta_with_transcript()
+        client = FakeClient(LLMError("down"))
+
+        updated = score_content(meta, client=client, rubric=sample_rubric())
+
+        assert updated is meta
+        assert meta.llm_content is None
+
+    def test_writes_partial_when_one_competency_scored(self):
+        meta = meta_with_transcript()
+        client = FakeClient(json.dumps({"score": 2, "evidence": ["names one task"]}))
+        rubric = Rubric(
+            structure_signal="s",
+            structure_bands={1: "a", 2: "b", 3: "c", 4: "d"},
+            # ownership bands absent → ownership stays pending
+        )
+
+        updated = score_content(meta, client=client, rubric=rubric)
+
+        assert updated.llm_content is not None
+        assert updated.llm_content.ownership.score is None
+        note = "Ownership / Seniority: rubric bands missing; pending"
+        assert updated.llm_content.ownership.note == note
+
+    def test_defaults_to_cached_client_and_rubric(self, monkeypatch):
+        monkeypatch.setattr(
+            "mockmate.llm.review.get_client", lambda: FakeClient(json.dumps(scored()))
+        )
+        monkeypatch.setattr("mockmate.llm.review.get_rubric", sample_rubric)
+
+        updated = score_content(meta_with_transcript())
+
+        assert updated.llm_content is not None
+        assert updated.llm_content.structure.score == 4

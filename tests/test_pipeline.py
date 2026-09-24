@@ -1,29 +1,34 @@
-"""Epic 4 / Story 21 + Epic 5 / Story 22b: pipeline orchestration tests.
+"""Epic 4 / Story 21 + Epic 5 / Story 22b (+ Epic 7 / Story 39c): pipeline tests.
 
 Hermetic: the fake whisper model bypasses the real checkpoint, ``analyze_session``
 is only ever called on a COMPLETED session, and the Epic 5 landmark stage is
-stubbed (its real adapter is covered in ``test_body_landmarks``). The tests
-verify idempotency, converted-segment gating (pitch/energy + landmarks),
-result pairing, and the background-thread wrapper's return type.
+stubbed (its real adapter is covered in ``test_body_landmarks``). The Story 39c
+tests use a fake LLM client (valid JSON or a raise) so the content stage's happy
+path, idempotency, and graceful degradation are verified without a network/model.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
 from mockmate import pipeline
+from mockmate.llm.client import LLMError
 from mockmate.models import (
     AnswerMeta,
     AnswerResult,
     BodyMetrics,
+    CompetencyScore,
     EyeContactMetrics,
     GestureMetrics,
+    LLMContentScores,
     PostureMetrics,
     Session,
     SessionStatus,
+    TranscriptionResult,
 )
 from mockmate.perception import voice
 
@@ -290,3 +295,89 @@ class TestBodyStage:
             meta(audio_path=str(wav)), whisper_model=model, landmarker_engine=fake_engine
         )
         assert _stub_landmarks["landmarks"][0]["engine"] is fake_engine
+
+
+class FakeLLMClient:
+    """Duck-typed LLMClient: valid JSON by default, or raises when told to."""
+
+    def __init__(self, response: str | Exception | None = None) -> None:
+        self.response = response if response is not None else json.dumps(
+            {"score": 3, "evidence": ["names a decision they drove"]}
+        )
+        self.calls: list[list[str]] = []
+
+    def complete(self, prompt, **kwargs) -> str:
+        self.calls.append([prompt, dict(kwargs)])
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+class TestLLMContentStage:
+    def _performance_voice(self, monkeypatch):
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+
+    def test_scores_content_when_transcript_exists(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        self._performance_voice(monkeypatch)
+        client = FakeLLMClient()
+
+        updated = pipeline.analyze_answer(
+            meta(audio_path=str(wav)), whisper_model=model, llm_client=client
+        )
+
+        assert len(client.calls) == 2  # structure + ownership
+        assert updated.llm_content is not None
+        assert updated.llm_content.structure.score == 3
+        assert updated.llm_content.ownership.score == 3
+
+    def test_gives_up_when_llm_unavailable_without_losing_delivery(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        self._performance_voice(monkeypatch)
+        client = FakeLLMClient(LLMError("down"))
+
+        updated = pipeline.analyze_answer(
+            meta(audio_path=str(wav)), whisper_model=model, llm_client=client
+        )
+
+        assert updated.llm_content is None
+        assert updated.transcript is not None and updated.transcript.text == "x"
+        assert updated.voice is not None and updated.voice.pace is not None
+
+    def test_skips_stage_when_content_already_scored(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        m = meta(audio_path=str(wav)).model_copy(
+            update={
+                "transcript": TranscriptionResult(text="done"),
+                "llm_content": LLMContentScores(
+                    structure=CompetencyScore(score=2),
+                    ownership=CompetencyScore(score=2),
+                ),
+            }
+        )
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        self._performance_voice(monkeypatch)
+        client = FakeLLMClient()
+
+        pipeline.analyze_answer(m, whisper_model=model, llm_client=client)
+
+        assert client.calls == []
+
+    def test_session_results_carry_content_scores(self, tmp_path, monkeypatch):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        s = completed_session([meta(audio_path=str(wav))])
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        self._performance_voice(monkeypatch)
+
+        out = pipeline.analyze_session(s, whisper_model=model, llm_client=FakeLLMClient())
+
+        result = out.results[0]
+        assert result.competencies.structure.score == 3
+        assert result.competencies.ownership.score == 3
+        assert result.overall.delivery_score is not None  # delivery rollup unaffected
