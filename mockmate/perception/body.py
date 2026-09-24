@@ -24,20 +24,35 @@ place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
 - :func:`analyze_eye_contact` — the Story 23 adapter: reads ``meta.landmarks_path``
   via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
   copy with ``body.eye_contact`` set, preserving existing fields.
+- :func:`measure_posture` — pure Story 24 estimator: the hip→shoulder spine axis
+  vs the image vertical, one trunk-lean angle per cached frame, full per-frame
+  list + mean only — no band, no "upright" judgment.
+- :func:`analyze_posture` — the Story 24 adapter: reads ``meta.landmarks_path``
+  via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
+  copy with ``body.posture`` set, preserving existing fields.
 - :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
   ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
 
-No scoring here — that is Story 27 (the rubric's ``eye_contact_target``).
+No scoring here — that is Story 27 (the rubric's ``eye_contact_target`` and
+``posture_angle_ok``).
 """
 
 from __future__ import annotations
 
 import json
 from functools import lru_cache
+from math import atan2, degrees
 from pathlib import Path
 
 from mockmate.config import get_settings
-from mockmate.models import AnswerMeta, BodyMetrics, EyeContactMetrics, FrameLandmarks, Landmark
+from mockmate.models import (
+    AnswerMeta,
+    BodyMetrics,
+    EyeContactMetrics,
+    FrameLandmarks,
+    Landmark,
+    PostureMetrics,
+)
 
 # Measurement default for frame resampling, matching ``Settings.video_sample_fps``.
 # AGENTS.md: never process every frame. Not a scoring threshold.
@@ -64,6 +79,13 @@ _MIN_EYE_WIDTH: float = 1e-4
 #   geometry varies most — verify on fixture clips.
 DEFAULT_MAX_NOSE_OFFSET_X: float = 0.1
 DEFAULT_MAX_NOSE_DROP_Y: float = 1.0
+
+# Pose-landmark indices the posture estimator reads (Story 24): the shoulder
+# and hip pairs. Stable in MediaPipe Pose's 33-point skeleton.
+_POSE_LEFT_SHOULDER: int = 11
+_POSE_RIGHT_SHOULDER: int = 12
+_POSE_LEFT_HIP: int = 23
+_POSE_RIGHT_HIP: int = 24
 
 
 def extract_landmarks(
@@ -258,6 +280,64 @@ def analyze_eye_contact(
     return meta.model_copy(update={"body": body})
 
 
+def measure_posture(frames: list[FrameLandmarks]) -> PostureMetrics:
+    """Torso-lean angle per sampled frame, aggregated (Story 24, pure).
+
+    Pure geometry, no judgment: for each frame with a usable pose (both
+    shoulders and both hips present) the trunk-lean angle is the angle between
+    the hip→shoulder spine axis and the image vertical —
+    ``degrees(atan2(|dx|, |dy|))`` — always in [0, 90], symmetric left/right
+    (the rubric's ``posture_angle_ok = 15`` is "each side of upright"). Scale- and
+    distance-invariant by construction, so no normalizing constant is needed.
+    Frames without a usable pose are excluded from ``measurable_frames`` —
+    nothing to measure, not a judgment.
+
+    Raw angles only: ``spine_angles_deg`` keeps every measurable frame's full-
+    precision lean, and ``mean_angle_deg`` rounds the mean to one decimal
+    (``None`` when nothing was measurable). No band, no "% upright" — Story 27
+    reads the rubric's ``posture_angle_ok`` and counts/derives the score from
+    ``spine_angles_deg``. Like the eye-contact estimator, this uses 2D
+    landmarks, so forward slouch and back slouch look identical in the image
+    plane (a collapsed-posture blind spot; MediaPipe's rough ``z`` is out of
+    scope here and the frame is measured by its sideways lean only).
+    """
+
+    angles: list[float] = []
+    for frame in frames:
+        angle = _posture_frame(frame)
+        if angle is None:
+            continue
+        angles.append(angle)
+    mean = round(sum(angles) / len(angles), 1) if angles else None
+    return PostureMetrics(
+        spine_angles_deg=angles,
+        mean_angle_deg=mean,
+        measurable_frames=len(angles),
+    )
+
+
+def analyze_posture(meta: AnswerMeta) -> AnswerMeta:
+    """Read ``meta.landmarks_path`` and aggregate posture onto ``body``.
+
+    The Story 24 consumption seam, mirroring :func:`analyze_eye_contact`: reads
+    the cached landmarks through :func:`load_landmarks` — never a MediaPipe
+    re-run — measures, and returns ``meta`` with ``body.posture`` set. ``meta``
+    is frozen: the caller replaces the entry in ``session.answers`` with the
+    returned copy; existing ``body`` metadata and the Story 23 ``eye_contact``,
+    voice, and transcript fields are preserved. Raises :class:`ValueError` when
+    the answer has no landmark cache and :class:`FileNotFoundError` when the
+    cache file is missing (data loss, same stance as ``load_landmarks``).
+    """
+
+    if meta.landmarks_path is None:
+        raise ValueError(
+            "cannot analyze posture: answer has no landmarks; run analyze_landmarks first"
+        )
+    metrics = measure_posture(load_landmarks(meta.landmarks_path))
+    body = (meta.body or BodyMetrics()).model_copy(update={"posture": metrics})
+    return meta.model_copy(update={"body": body})
+
+
 def _eye_contact_frame(
     frame: FrameLandmarks,
     max_nose_offset_x: float,
@@ -277,6 +357,31 @@ def _eye_contact_frame(
     offset_x = abs(nose.x - mid_x) / width
     drop_y = (nose.y - mid_y) / width
     return offset_x <= max_nose_offset_x and drop_y <= max_nose_drop_y
+
+
+def _posture_frame(frame: FrameLandmarks) -> float | None:
+    """Per-frame trunk-lean angle from upright; ``None`` marks it unmeasurable.
+
+    Requires both shoulders and both hips (pose index 24 present). The lean is
+    the angle between the hip→shoulder spine axis and the image vertical; exact
+    side is dropped (|dx|) so a left or right lean of the same size reads the
+    same, matching "degrees each side of upright". A horizontal torso (dy≈0)
+    is a tall angle, approaching 90°; a degenerate shoulder==hip midpoint
+    (dx=dy=0) would measure as 0° — physically impossible, and only reachable
+    with two identical landmark slots, so no guard is worth a constant.
+    """
+
+    if len(frame.pose) <= _POSE_RIGHT_HIP:
+        return None
+    s_l = frame.pose[_POSE_LEFT_SHOULDER]
+    s_r = frame.pose[_POSE_RIGHT_SHOULDER]
+    h_l = frame.pose[_POSE_LEFT_HIP]
+    h_r = frame.pose[_POSE_RIGHT_HIP]
+    s_mid_x = (s_l.x + s_r.x) / 2.0
+    s_mid_y = (s_l.y + s_r.y) / 2.0
+    h_mid_x = (h_l.x + h_r.x) / 2.0
+    h_mid_y = (h_l.y + h_r.y) / 2.0
+    return degrees(atan2(abs(h_mid_x - s_mid_x), abs(h_mid_y - s_mid_y)))
 
 
 def _landmarks_path_for(video_path: str | Path) -> Path:
