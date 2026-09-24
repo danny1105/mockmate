@@ -51,6 +51,7 @@ class TestLoadRubric:
 
         assert r.eye_contact_target == 0.6
         assert r.posture_angle_ok == 15.0
+        assert r.posture_upright_frac == 0.7
         assert r.energy_dropoff_ratio == 0.7
         assert r.fidget_variance_max is None  # TUNE placeholder → not a number
 

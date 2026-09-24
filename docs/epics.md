@@ -70,7 +70,16 @@ upgrade + validation layer, not a dependency.
       variance, `measure_gesture` → `BodyMetrics.gesture`); 25b segment adapter
       (`analyze_gesture`) + pipeline stage.
 26. Expression signal — OpenFace Action Units (optional)
+    - Project note: deliberately skipped (09/24/2026) — least-reliable body
+      signal; Presence is covered by eye contact + posture + gesture + voice
+      energy. Revisit only if Presence feels thin. Recorded in `docs/issues.md`.
 27. Heuristic body scoring — thresholds from `docs/rubric.md`
+    - Split: 27a scorer (Presence reads `BodyMetrics`: eye-contact % vs
+      `eye_contact_target`, "% frames upright" from `spine_angles_deg` vs
+      `posture_angle_ok` + new `posture_upright_frac` knob; band-4 gate is
+      framing-tolerant, `score_voice(..., body)` interface); 27b gesture
+      (`movement_variance` vs `fidget_variance_max`, incl. TUNE-skip) +
+      `score_answer` wiring + pipeline tests + issues.md Story-26 note.
 28. Surface per-answer body metrics in results
 
 ## Epic 6 — Scoring: Your Model First
