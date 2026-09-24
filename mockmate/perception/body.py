@@ -30,18 +30,23 @@ place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
 - :func:`analyze_posture` — the Story 24 adapter: reads ``meta.landmarks_path``
   via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
   copy with ``body.posture`` set, preserving existing fields.
+- :func:`measure_gesture` — pure Story 25a estimator: per-transition wrist
+  displacement per hand from the cached hand landmarks, pooled into mean +
+  population variance — no band, no "too fidgety" judgment. (Story 25b wires it
+  through ``analyze_gesture``.)
 - :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
   ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
 
-No scoring here — that is Story 27 (the rubric's ``eye_contact_target`` and
-``posture_angle_ok``).
+No scoring here — that is Story 27 (the rubric's ``eye_contact_target``,
+``posture_angle_ok`` and ``fidget_variance_max``).
 """
 
 from __future__ import annotations
 
 import json
+import statistics
 from functools import lru_cache
-from math import atan2, degrees
+from math import atan2, degrees, dist
 from pathlib import Path
 
 from mockmate.config import get_settings
@@ -50,6 +55,7 @@ from mockmate.models import (
     BodyMetrics,
     EyeContactMetrics,
     FrameLandmarks,
+    GestureMetrics,
     Landmark,
     PostureMetrics,
 )
@@ -86,6 +92,11 @@ _POSE_LEFT_SHOULDER: int = 11
 _POSE_RIGHT_SHOULDER: int = 12
 _POSE_LEFT_HIP: int = 23
 _POSE_RIGHT_HIP: int = 24
+
+# Hand-landmark anchor the gesture estimator tracks (Story 25): the wrist,
+# index 0 of MediaPipe's 21-point hand skeleton — the most stably detected
+# landmark whenever a hand is present. A geometry choice, not a threshold.
+_HAND_WRIST: int = 0
 
 
 def extract_landmarks(
@@ -336,6 +347,69 @@ def analyze_posture(meta: AnswerMeta) -> AnswerMeta:
     metrics = measure_posture(load_landmarks(meta.landmarks_path))
     body = (meta.body or BodyMetrics()).model_copy(update={"posture": metrics})
     return meta.model_copy(update={"body": body})
+
+
+def measure_gesture(frames: list[FrameLandmarks]) -> GestureMetrics:
+    """Per-transition hand movement, aggregated per answer (Story 25, pure).
+
+    Pure geometry, no judgment: each measured observation is one hand's wrist
+    displacement between two consecutive sampled frames where that hand was
+    present in both (``dist`` of normalized x/y — scale-invariant). A
+    present-but-still hand contributes a real ``0.0`` (stillness is meaningful
+    data); a hand present in only one frame of a pair is skipped — nothing to
+    measure, not a judgment.
+
+    Left and right hands pool into one observation set (both hands interleaved
+    over the frame pairs), so ``mean_movement`` and ``movement_variance`` are
+    single answer-level numbers even when only one hand tracks or the other
+    flickers. ``movement_variance`` is the *population* variance over the
+    pooled transitions (denominator ``n`` — the observed answer's whole
+    distribution, well-defined even for one observation) rounded to six decimals.
+    Descriptive statistics only: no band, no "too fidgety" judgment — Story 27
+    reads ``movement_variance`` against the rubric's ``fidget_variance_max``.
+    The wrist anchor under-counts finger-only fidgets with a still wrist; verify
+    against a still-wrist fixture when calibrating Story 27.
+    """
+
+    left: list[float] = []
+    right: list[float] = []
+    pooled: list[float] = []
+    transitions = 0
+    for prev, cur in zip(frames, frames[1:]):
+        measured_any = False
+        if prev.left_hand and cur.left_hand:
+            displacement = _wrist_displacement(prev.left_hand, cur.left_hand)
+            left.append(displacement)
+            pooled.append(displacement)
+            measured_any = True
+        if prev.right_hand and cur.right_hand:
+            displacement = _wrist_displacement(prev.right_hand, cur.right_hand)
+            right.append(displacement)
+            pooled.append(displacement)
+            measured_any = True
+        if measured_any:
+            transitions += 1
+    mean = round(sum(pooled) / len(pooled), 1) if pooled else None
+    variance = round(statistics.pvariance(pooled), 6) if pooled else None
+    return GestureMetrics(
+        left_movements=left,
+        right_movements=right,
+        mean_movement=mean,
+        movement_variance=variance,
+        measurable_transitions=transitions,
+    )
+
+
+def _wrist_displacement(hand_a: list[Landmark], hand_b: list[Landmark]) -> float:
+    """Euclidean distance between two hands' wrist positions (normalized units).
+
+    Callers guarantee both hands are present (non-empty lists); the wrist is
+    ``_HAND_WRIST`` (index 0) of MediaPipe's 21-landmark hand skeleton.
+    """
+
+    a = hand_a[_HAND_WRIST]
+    b = hand_b[_HAND_WRIST]
+    return dist((a.x, a.y), (b.x, b.y))
 
 
 def _eye_contact_frame(

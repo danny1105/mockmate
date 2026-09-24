@@ -460,6 +460,64 @@ class PostureMetrics(BaseModel):
         return cls.model_validate(data)
 
 
+class GestureMetrics(BaseModel):
+    """Story 25: per-transition hand-movement stats, aggregated per answer.
+
+    Derived from the cached hand landmarks, never a MediaPipe re-run. Each
+    ``left_movements`` / ``right_movements`` entry is one hand's wrist
+    displacement (normalized units) between two consecutive sampled frames where
+    that hand was present in both; a present-but-still hand contributes a real
+    ``0.0``, an absent one is skipped — nothing to measure, not a judgment.
+    ``mean_movement`` and ``movement_variance`` pool BOTH hands' transitions
+    into one set of observations (left and right interleaved per frame pair), so
+    a one-armed or intermittently-tracking hand still yields a single answer
+    level number. ``movement_variance`` is the population variance over those
+    pooled transitions (descriptive statistic, no band) — whether it is "too
+    fidgety" is Story 27's rubric ``fidget_variance_max`` judgment, never here.
+    ``measurable_transitions`` counts the consecutive-frame pairs that yielded
+    at least one measured hand transition (the denominator).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    left_movements: list[float] = Field(
+        default_factory=list,
+        description="per-transition wrist displacements of the left hand (normalized)",
+    )
+    right_movements: list[float] = Field(
+        default_factory=list,
+        description="per-transition wrist displacements of the right hand (normalized)",
+    )
+    mean_movement: float | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "mean of pooled hand transitions rounded to one decimal; None when "
+            "unmeasurable"
+        ),
+    )
+    movement_variance: float | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "population variance over pooled hand transitions (no band); None "
+            "when unmeasurable"
+        ),
+    )
+    measurable_transitions: int = Field(
+        default=0,
+        ge=0,
+        description="frame-pairs that yielded at least one measured hand transition",
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> GestureMetrics:
+        return cls.model_validate(data)
+
+
 class BodyMetrics(BaseModel):
     """Per-answer body-metrics accumulator — derived signals only (Story 22a).
 
@@ -486,6 +544,13 @@ class BodyMetrics(BaseModel):
         description=(
             "Story 24: per-frame spine lean angles + mean derived from the cached "
             "pose landmarks; measurement only, no judgment (that is Story 27)"
+        ),
+    )
+    gesture: GestureMetrics | None = Field(
+        default=None,
+        description=(
+            "Story 25: per-transition hand movement + variance derived from the "
+            "cached hand landmarks; measurement only, no judgment (that is Story 27)"
         ),
     )
 
