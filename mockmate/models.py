@@ -423,6 +423,43 @@ class EyeContactMetrics(BaseModel):
         return cls.model_validate(data)
 
 
+class PostureMetrics(BaseModel):
+    """Story 24: per-frame spine-angle-from-upright stats, aggregated per answer.
+
+    Derived from the cached pose landmarks, never a MediaPipe re-run. Each
+    ``spine_angles_deg`` entry is one frame's torso-lean angle (0–90°, hip→
+    shoulder axis vs the image vertical, symmetric left/right). Frames without
+    a usable pose are excluded from the denominator (``measurable_frames``) —
+    nothing to measure, not a judgment. ``mean_angle_deg`` is the rounded mean,
+    ``None`` when none was measurable. Raw angles only — no band, no "upright"
+    percentage, no judgment; Story 27 reads the rubric's ``posture_angle_ok``
+    and derives "% frames upright" + the score from ``spine_angles_deg``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    spine_angles_deg: list[float] = Field(
+        default_factory=list,
+        description="one spine-angle-from-upright (0–90) per measurable sampled frame",
+    )
+    mean_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=90,
+        description="mean of ``spine_angles_deg`` rounded to one decimal; None when unmeasurable",
+    )
+    measurable_frames: int = Field(
+        default=0, ge=0, description="frames with a usable pose (the denominator)"
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> PostureMetrics:
+        return cls.model_validate(data)
+
+
 class BodyMetrics(BaseModel):
     """Per-answer body-metrics accumulator — derived signals only (Story 22a).
 
@@ -442,6 +479,13 @@ class BodyMetrics(BaseModel):
         description=(
             "Story 23: per-answer eye contact (percent + counts) derived from the "
             "cached face mesh; measurement only, no judgment (that is Story 27)"
+        ),
+    )
+    posture: PostureMetrics | None = Field(
+        default=None,
+        description=(
+            "Story 24: per-frame spine lean angles + mean derived from the cached "
+            "pose landmarks; measurement only, no judgment (that is Story 27)"
         ),
     )
 
