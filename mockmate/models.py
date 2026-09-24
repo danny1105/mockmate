@@ -389,20 +389,61 @@ class FrameLandmarks(BaseModel):
         return cls.model_validate(data)
 
 
+class EyeContactMetrics(BaseModel):
+    """Story 23: per-frame looking-at-camera classification, aggregated per answer.
+
+    Derived from the cached face mesh, never a MediaPipe re-run. Frames without
+    a usable face are excluded from the denominator (``measurable_frames``) —
+    nothing to measure, not a judgment. ``eye_contact_percent`` is the share of
+    measurable frames classified as looking at the camera, ``None`` when none
+    was measurable. Measurement only; whether the percentage is "good" (the
+    rubric's ``eye_contact_target``) is Story 27's scoring, never here.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    eye_contact_percent: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="share of measurable frames classified as looking at the camera",
+    )
+    looked_frames: int = Field(
+        default=0, ge=0, description="measurable frames classified as looking at the camera"
+    )
+    measurable_frames: int = Field(
+        default=0, ge=0, description="frames with a usable face (the denominator)"
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> EyeContactMetrics:
+        return cls.model_validate(data)
+
+
 class BodyMetrics(BaseModel):
     """Per-answer body-metrics accumulator — derived signals only (Story 22a).
 
     Mirrors :class:`VoiceMetrics` as the accumulation target on ``AnswerMeta``.
     Raw landmarks never live here: they are cached in the ``landmarks_path``
     JSONL so Stories 23–25 can re-derive signals cheaply when tuning. Holds
-    sampling metadata now; Stories 23/24/25 each add their aggregated field.
-    Measuring only — no idea whether any number is "good" (that is Story 27).
+    sampling metadata plus Stories 23/24/25's aggregated fields. Measuring only
+    — no idea whether any number is "good" (that is Story 27).
     """
 
     model_config = ConfigDict(frozen=True)
 
     sample_fps: float = Field(default=0.0, ge=0, description="rate the frames were sampled at")
     frame_count: int = Field(default=0, ge=0, description="sampled frames in the cache file")
+    eye_contact: EyeContactMetrics | None = Field(
+        default=None,
+        description=(
+            "Story 23: per-answer eye contact (percent + counts) derived from the "
+            "cached face mesh; measurement only, no judgment (that is Story 27)"
+        ),
+    )
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")
