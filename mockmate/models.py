@@ -587,6 +587,14 @@ class Session(BaseModel):
             "``pipeline.analyze_session``; paired with ``answers`` by index"
         ),
     )
+    overall: OverallScore | None = Field(
+        default=None,
+        description=(
+            "Epic 6a / Story 32: session-wide delivery rollup — the mean of the "
+            "per-answer delivery scores (skipping unscored answers), written by "
+            "``pipeline.analyze_session``; ``None`` until it runs"
+        ),
+    )
     raw_clips: list[RawClip] = Field(
         default_factory=list,
         description="Story 12: raw clips held against answer boundaries; Story 13 converts them",

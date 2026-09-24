@@ -223,6 +223,8 @@ class TestAnalyzeSession:
         assert s.answers[1].transcript is not None
         assert out.results[0].answer_id == "a_001"
         assert out.results[1].answer_id == "a_002"
+        assert s.overall is not None
+        assert s.overall.delivery_score is not None
 
 
 class TestBackgroundAnalysis:

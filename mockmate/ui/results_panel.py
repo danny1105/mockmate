@@ -9,11 +9,13 @@ Story 21 adds the honest delivery-only picture from ``docs/rubric.md``. Once
 "Delivery analysis" section — per answered question: the transcript, the voice
 + body metrics (WPM, fillers, pauses, energy · eye contact, posture, gesture),
 Communication (fully scored) and Presence (full — voice + body) with their
-evidence, the three content competencies marked **pending LLM (Epic 7)**, and
-*no* overall number (the rollup is Story 32). While Whisper still runs, the
-section says so; the poll ``gr.Timer`` created here and wired in ``ui/tabs.py``
-repaints it until ``session.results`` fills. The timer is only *active* while
-analysis is pending, so a settled Results tab stops polling.
+evidence, and the three content competencies marked **pending LLM (Epic 7)**.
+Story 32 lands the overall: each answer shows its rolled-up delivery score, and
+the Session summary's top line shows the session-wide delivery mean ("Delivery:
+X/4 (content scoring pending)"). While Whisper still runs, the section says so;
+the poll ``gr.Timer`` created here and wired in ``ui/tabs.py`` repaints it until
+``session.results`` fills. The timer is only *active* while analysis is pending,
+so a settled Results tab stops polling.
 
 Story 28 surfaces Epic 5's body signals beside the voice metrics: unmeasured
 signals show as "not measurable this answer" (never a zero), and the Presence
@@ -42,6 +44,7 @@ from mockmate.models import (
     CompetencyScore,
     EyeContactMetrics,
     GestureMetrics,
+    OverallScore,
     PostureMetrics,
     Session,
     SessionStatus,
@@ -65,10 +68,6 @@ SCORE_LABELS: dict[int, str] = {1: "Strong no", 2: "No / mixed", 3: "Yes", 4: "S
 PENDING_LLM_LINE = (
     "- **Pending LLM (Epic 7):** Technical Depth · Structure · Ownership — "
     "content scoring arrives with the LLM layer."
-)
-NO_OVERALL_LINE = (
-    "- **Overall:** not rolled up yet — the delivery rollup lands in Story 32; "
-    "no score is faked here."
 )
 #: Seconds between Results-tab repaints while analysis runs (shell wires it).
 POLL_SECONDS = 2
@@ -155,9 +154,9 @@ def answer_analysis_markdown(
 
     Delivery-only picture per ``docs/rubric.md``: Communication and Presence are
     scored (Presence is the full voice + body score with combined evidence), the
-    content competencies are one explicit pending-LLM line, and no overall number
-    is shown — the rollup belongs to Story 32. Voice and body metrics sit
-    between the scores and the transcript.
+    content competencies are one explicit pending-LLM line, and the Story 32
+    rollup shows this answer's honest delivery score (or "not scored this
+    answer"). Voice and body metrics sit between the scores and the transcript.
     """
     question = _question_prompt(bank, meta.question_id)
     return "\n".join(
@@ -166,7 +165,7 @@ def answer_analysis_markdown(
             _competency_line("Communication Clarity", result.competencies.communication),
             _competency_line("Presence / Confidence", result.competencies.presence),
             PENDING_LLM_LINE,
-            NO_OVERALL_LINE,
+            _overall_line(result.overall),
             f"- **Voice metrics:** {_metrics_line(meta)}",
             f"- **Body metrics:** {_body_metrics_line(meta)}",
             _transcript_block(meta),
@@ -198,12 +197,23 @@ def analysis_markdown(
 
 
 def results_markdown(session: Session | None, bank: QuestionBank | None = None) -> str:
-    """The Results body for ``session``: summary + analysis when completed, else empty."""
+    """The Results body for ``session``: summary + analysis when completed, else empty.
+
+    Story 32 adds the session-wide delivery mean to the summary block when it is
+    scored (top line, before the per-answer breakdowns). It is omitted entirely
+    while analysis is pending or nothing is scored — never a premature or fake
+    number.
+    """
     if session is None or session.status is not SessionStatus.COMPLETED:
         return EMPTY_RESULTS
-    summary = summary_markdown(summarize(session))
+    parts = [summary_markdown(summarize(session))]
+    headline = session_delivery_markdown(session.overall)
+    if headline:
+        parts.append(headline)
     analysis = analysis_markdown(session, bank)
-    return f"{summary}\n\n{analysis}" if analysis else summary
+    if analysis:
+        parts.append(analysis)
+    return "\n\n".join(parts)
 
 
 def answer_choices(session: Session | None, bank: QuestionBank) -> tuple[list, object]:
@@ -270,6 +280,28 @@ def _question_prompt(bank: QuestionBank | None, question_id: str) -> str:
         return bank.get(question_id).prompt
     except KeyError:
         return question_id
+
+
+def session_delivery_markdown(overall: OverallScore | None) -> str:
+    """The session's top-line delivery number, or ``""`` when nothing is scored.
+
+    Display wording only — the underlying model keeps the rubric contract's
+    ``recommendation`` string, but users never see "delivery-only"; they see
+    "Delivery: X/4 (content scoring pending)".
+    """
+    if overall is None or overall.delivery_score is None:
+        return ""
+    return f"- **Delivery:** {_fmt_float(overall.delivery_score, 1)}/4 (content scoring pending)"
+
+
+def _overall_line(overall: OverallScore) -> str:
+    """One answer's Story 32 rollup line — human wording, honest when unscored."""
+    if overall.delivery_score is not None:
+        return (
+            f"- **Overall (delivery):** {_fmt_float(overall.delivery_score, 1)}/4 "
+            f"(content scoring pending)"
+        )
+    return "- **Overall (delivery):** not scored this answer (content scoring pending)"
 
 
 def _competency_line(label: str, competency: CompetencyScore) -> str:

@@ -1,11 +1,12 @@
-"""Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21 + Epic 5 / Story 28:
-Results tab rendering tests.
+"""Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21 + Epic 5 / Story 28
++ Epic 6a / Story 32: Results tab rendering tests.
 
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
 without a Blocks context; one build test covers the panel component wiring.
 Story 28 adds the body-metrics line (eye contact, posture, gesture) next to the
-voice metrics and the full voice + body Presence score.
+voice metrics and the full voice + body Presence score. Story 32 adds the
+per-answer rolled-up delivery line and the session-wide delivery headline.
 """
 
 from datetime import datetime
@@ -109,6 +110,11 @@ class TestResultsMarkdown:
             results_markdown(session(SessionStatus.STARTED, started_at=None, completed_at=None))
             == EMPTY_RESULTS
         )
+
+    def test_completed_session_without_analysis_has_no_headline(self):
+        md = results_markdown(session(SessionStatus.COMPLETED))
+        assert "**Delivery:**" not in md
+        assert "content scoring pending" not in md
 
     def test_completed_session_shows_summary(self):
         md = results_markdown(session(SessionStatus.COMPLETED))
@@ -274,7 +280,7 @@ class TestAnalysisRendering:
                 structure=CompetencyScore(note="LLM required"),
                 ownership=CompetencyScore(note="LLM required"),
             ),
-            overall=OverallScore(),
+            overall=OverallScore(delivery_score=4.0),
         )
         base = dict(
             session_id="s_test",
@@ -285,6 +291,7 @@ class TestAnalysisRendering:
             completed_at=datetime(2026, 1, 1, 10, 12, 34),
             answers=[meta],
             results=[result],
+            overall=OverallScore(delivery_score=4.0),
         )
         base.update(overrides)
         return Session(**base)
@@ -307,11 +314,28 @@ class TestAnalysisRendering:
         assert "measured body signals (eye contact, posture, gesture)" in md
         assert "**Body metrics:**" in md
 
-    def test_pending_llm_and_no_fake_overall(self):
+    def test_rolled_up_overall_and_pending_content(self):
         md = results_markdown(self.analyzed_session(), bank())
         assert "Pending LLM (Epic 7):** Technical Depth" in md
-        assert "not rolled up yet" in md
-        assert "no score is faked" in md
+        assert "**Overall (delivery):** 4.0/4 (content scoring pending)" in md
+        assert "not rolled up yet" not in md
+        assert "delivery-only" not in md
+
+    def test_unscored_answer_shows_honest_not_scored_line(self):
+        s = self.analyzed_session()
+        s.results[0].overall = OverallScore()
+        md = results_markdown(s, bank())
+        assert "**Overall (delivery):** not scored this answer (content scoring pending)" in md
+
+    def test_session_delivery_headline_in_summary(self):
+        md = results_markdown(self.analyzed_session(), bank())
+        assert "**Delivery:** 4.0/4 (content scoring pending)" in md
+
+    def test_no_headline_when_session_overall_unset(self):
+        s = self.analyzed_session()
+        s.overall = None
+        md = results_markdown(s, bank())
+        assert "**Delivery:**" not in md
 
     def test_metrics_and_transcript_shown(self):
         md = results_markdown(self.analyzed_session(), bank())
