@@ -18,6 +18,10 @@ from mockmate import pipeline
 from mockmate.models import (
     AnswerMeta,
     AnswerResult,
+    BodyMetrics,
+    EyeContactMetrics,
+    GestureMetrics,
+    PostureMetrics,
     Session,
     SessionStatus,
 )
@@ -48,45 +52,26 @@ def _stub_landmarks(monkeypatch):
 
     def stub_eye(meta, **kwargs):
         eye_records.append({"meta": meta, "kwargs": kwargs})
-        return meta.model_copy(
-            update={
-                "body": SimpleNamespace(
-                    sample_fps=5.0,
-                    frame_count=3,
-                    eye_contact=object(),
-                    posture=None,
-                    gesture=None,
-                )
-            }
-        )
+        body = BodyMetrics(sample_fps=5.0, frame_count=3, eye_contact=EyeContactMetrics())
+        return meta.model_copy(update={"body": body})
 
     def stub_posture(meta, **kwargs):
         posture_records.append({"meta": meta, "kwargs": kwargs})
-        return meta.model_copy(
-            update={
-                "body": SimpleNamespace(
-                    sample_fps=5.0,
-                    frame_count=3,
-                    eye_contact=object(),
-                    posture=object(),
-                    gesture=None,
-                )
-            }
+        body = BodyMetrics(
+            sample_fps=5.0, frame_count=3, eye_contact=EyeContactMetrics(), posture=PostureMetrics()
         )
+        return meta.model_copy(update={"body": body})
 
     def stub_gesture(meta, **kwargs):
         gesture_records.append({"meta": meta, "kwargs": kwargs})
-        return meta.model_copy(
-            update={
-                "body": SimpleNamespace(
-                    sample_fps=5.0,
-                    frame_count=3,
-                    eye_contact=object(),
-                    posture=object(),
-                    gesture=object(),
-                )
-            }
+        body = BodyMetrics(
+            sample_fps=5.0,
+            frame_count=3,
+            eye_contact=EyeContactMetrics(),
+            posture=PostureMetrics(),
+            gesture=GestureMetrics(),
         )
+        return meta.model_copy(update={"body": body})
 
     monkeypatch.setattr(pipeline, "analyze_landmarks", stub)
     monkeypatch.setattr(pipeline, "analyze_eye_contact", stub_eye)

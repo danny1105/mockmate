@@ -11,12 +11,11 @@ Conservative, tunable choices (tuning points to revisit on real footage):
   fillers/min, long-silence cap).
 - Presence starts at band 3 and moves ±1 per measurable flag: voice energy
   trajectory + longest pause, and Epic 5's body signals (eye contact vs
-  ``eye_contact_target`` and "% frames upright" from ``spine_angles_deg`` vs
-  ``posture_angle_ok`` + ``posture_upright_frac``; gesture vs
-  ``fidget_variance_max`` lands in Story 27b). Band 4 needs zero bad signals and
-  at least one strong measured body signal (voice-only stays capped at 3).
-  Missing or unmeasurable signals are never penalized and never block the top
-  score.
+  ``eye_contact_target``, "% frames upright" from ``spine_angles_deg`` vs
+  ``posture_angle_ok`` + ``posture_upright_frac``, gesture ``movement_variance``
+  vs ``fidget_variance_max``). Band 4 needs zero bad signals and at least one
+  strong measured body signal (voice-only stays capped at 3). Missing or
+  unmeasurable signals are never penalized and never block the top score.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from mockmate.models import (
     CompetencyScore,
     CompetencyScores,
     EyeContactMetrics,
+    GestureMetrics,
     OverallScore,
     PostureMetrics,
     VoiceMetrics,
@@ -72,15 +72,15 @@ def score_voice(
 def score_answer(meta: AnswerMeta, rubric: Rubric) -> AnswerResult:
     """Compose the rubric output contract for an answer from its metrics.
 
-    ``body`` feeds Presence in Story 27b wiring. ``overall`` is emitted unscored
-    (``delivery_score=None``): the honest rollup belongs to Story 32's weighted
-    aggregation, not here.
+    Feeds both ``meta.voice`` and ``meta.body`` (Story 25'd ``BodyMetrics``) to
+    the scorer. ``overall`` is emitted unscored (``delivery_score=None``): the
+    honest rollup belongs to Story 32's weighted aggregation, not here.
     """
 
     return AnswerResult(
         answer_id=meta.answer_id,
         question_id=meta.question_id,
-        competencies=score_voice(meta.voice, rubric),
+        competencies=score_voice(meta.voice, rubric, meta.body),
         overall=OverallScore(),
     )
 
@@ -120,14 +120,15 @@ def _score_presence(
     body: BodyMetrics | None = None,
 ) -> CompetencyScore:
     """Presence from voice (energy trajectory + longest pause) + Epic 5 body
-    signals (eye contact, posture; gesture lands in Story 27b).
+    signals (eye contact, posture, gesture).
 
     Starts at band 3 ("energy steady") and moves ±1 per measurable flag:
     - voice penalties: energy dropoff in the 2nd half (−1) and a pause over
       ``silence_flag_seconds`` (−1);
-    - body signals: eye contact and "% frames upright" (derived from
-      ``spine_angles_deg``) each contribute +1 when at or beyond their rubric
-      target, −1 when below it (see the ``_*_delta`` helpers).
+    - body signals: eye contact, "% frames upright" (derived from
+      ``spine_angles_deg``), and gesture variance each contribute +1 when at or
+      beyond their rubric target, −1 when below it (see the ``_*_delta``
+      helpers).
 
     Band 4 unlocks only with **zero** bad signals (voice or body) **and** at
     least one strong measured body signal — a voice-only run (no ``body``, or no
@@ -162,6 +163,7 @@ def _score_presence(
         for delta, lines in (
             _eye_contact_delta(body.eye_contact, rubric),
             _posture_delta(body.posture, rubric),
+            _gesture_delta(body.gesture, rubric),
         ):
             if delta > 0:
                 bonus += 1
@@ -180,9 +182,9 @@ def _score_presence(
         evidence=evidence,
         note=(
             "presence from voice (energy, pauses) + measured body signals "
-            "(eye contact, posture); band 4 needs no bad signals and at least "
-            "one strong measured body signal; unmeasured body signals are "
-            "never penalized"
+            "(eye contact, posture, gesture); band 4 needs no bad signals and "
+            "at least one strong measured body signal; unmeasured body signals "
+            "are never penalized"
         ),
     )
 
@@ -218,6 +220,23 @@ def _posture_delta(posture: PostureMetrics | None, rubric: Rubric) -> tuple[int,
     if upright >= need:
         return 1, [f"upright in {pct:.0f}% of frames (band <={_num(ok)} deg)"]
     return -1, [f"upright in only {pct:.0f}% of frames (band <={_num(ok)} deg)"]
+
+
+def _gesture_delta(gesture: GestureMetrics | None, rubric: Rubric) -> tuple[int, list[str]]:
+    """Gesture/fidget contribution: variance ≤ cap is controlled (+1), over it −1.
+
+    ``fidget_variance_max`` ships as ``TUNE`` → ``None`` (uncalibrated): then the
+    contribution is skipped with an explanatory evidence line, never a penalty.
+    """
+    if gesture is None or gesture.movement_variance is None:
+        return 0, []
+    cap = rubric.fidget_variance_max
+    variance = gesture.movement_variance
+    if cap is None:
+        return 0, [f"gesture variance {variance:.4f} (fidget_variance_max uncalibrated; skipped)"]
+    if variance <= cap:
+        return 1, [f"gesture variance {variance:.4f} (<= {cap:.4f} fidget cap, controlled)"]
+    return -1, [f"gesture variance {variance:.4f} (> {cap:.4f} fidget cap)"]
 
 
 def _wpm_score(wpm: float, rubric: Rubric) -> tuple[int, str]:
