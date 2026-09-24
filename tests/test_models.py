@@ -211,7 +211,8 @@ class TestBodyLandmarksModels:
 
     def test_json_shape_omits_raw_landmarks(self):
         data = self.make_body_meta().model_dump(mode="json")
-        assert set(data["body"]) == {"sample_fps", "frame_count", "eye_contact", "posture"}
+        expected = {"sample_fps", "frame_count", "eye_contact", "posture", "gesture"}
+        assert set(data["body"]) == expected
 
 
 class TestAnswerResult:

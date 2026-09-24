@@ -66,6 +66,9 @@ upgrade + validation layer, not a dependency.
 23. Eye-contact estimate — gaze/head direction → % looking at camera
 24. Posture metric — shoulder/spine angle from pose landmarks
 25. Gesture/fidget metric — hand movement variance over time
+    - Split: 25a measurement (per-transition wrist displacement + pooled
+      variance, `measure_gesture` → `BodyMetrics.gesture`); 25b segment adapter
+      (`analyze_gesture`) + pipeline stage.
 26. Expression signal — OpenFace Action Units (optional)
 27. Heuristic body scoring — thresholds from `docs/rubric.md`
 28. Surface per-answer body metrics in results
