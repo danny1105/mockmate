@@ -104,3 +104,35 @@ class TestLoadRubric:
         r = load_rubric(RUBRIC)
 
         assert Rubric.from_dict(r.to_dict()) == r
+
+    def test_loads_structure_bands_and_signals(self):
+        r = load_rubric(RUBRIC)
+
+        assert r.structure_bands == {
+            1: "No structure; jumps around; never lands a conclusion",
+            2: "Partial structure; missing Result or Action; needs prompting to organize",
+            3: "Clear structure; follows a recognizable arc; reaches a conclusion",
+            4: "Tight structure; frames the problem, reasons stepwise, states outcome and learning",
+        }
+        assert r.structure_signal is not None
+        assert "STAR adherence" in r.structure_signal
+
+    def test_loads_ownership_bands_and_signals(self):
+        r = load_rubric(RUBRIC)
+
+        assert r.ownership_bands == {
+            1: 'All "we"; can\'t identify what the candidate did; no decisions owned',
+            2: 'Mostly "we"; vague on personal contribution; describes tasks not decisions',
+            3: "Clear personal ownership of specific decisions; some scope/impact stated",
+            4: "Drove key decisions; articulates impact, trade-offs, and what they'd change",
+        }
+        assert r.ownership_signal is not None
+        assert '"I" vs "we"' in r.ownership_signal
+
+    def test_missing_band_section_is_empty_not_fatal(self, tmp_path: Path):
+        path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n")
+
+        r = load_rubric(path)
+
+        assert r.structure_bands == {}
+        assert r.ownership_bands == {}

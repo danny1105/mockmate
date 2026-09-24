@@ -75,6 +75,16 @@ class Rubric(BaseModel):
     # Rollup weights (Story 32)
     weights: dict[str, float] = Field(default_factory=dict)
 
+    # Content-competency bands (Epic 7 / Story 39): the LLM's grading criteria,
+    # machine-read from the rubric's own 1–4 band tables. The LLM prompt is built
+    # from these verbatim, so the rubric stays the source of truth for WHAT makes
+    # a 1 vs a 4, not just for numeric thresholds. Empty dict = section missing
+    # → the LLM reviewer degrades to "pending" rather than inventing criteria.
+    structure_signal: str | None = None
+    structure_bands: dict[int, str] = Field(default_factory=dict)
+    ownership_signal: str | None = None
+    ownership_bands: dict[int, str] = Field(default_factory=dict)
+
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")
 
@@ -83,7 +93,13 @@ class Rubric(BaseModel):
         return cls.model_validate(data)
 
 
-_KNOB_FIELDS = frozenset(Rubric.model_fields) - {"weights"}
+_KNOB_FIELDS = frozenset(Rubric.model_fields) - {
+    "weights",
+    "structure_signal",
+    "structure_bands",
+    "ownership_signal",
+    "ownership_bands",
+}
 
 
 def load_rubric(path: str | Path | None = None) -> Rubric:
@@ -110,7 +126,39 @@ def load_rubric(path: str | Path | None = None) -> Rubric:
     if missing:
         raise ValueError(f"rubric missing weight row(s): {', '.join(sorted(missing))}")
 
-    return Rubric(**{**knobs, "weights": weights})
+    structure_signal, structure_bands = _section_bands(text, "Structure / Problem-Solving")
+    ownership_signal, ownership_bands = _section_bands(text, "Ownership / Seniority")
+    return Rubric(
+        **{**knobs, "weights": weights},
+        structure_signal=structure_signal,
+        structure_bands=structure_bands,
+        ownership_signal=ownership_signal,
+        ownership_bands=ownership_bands,
+    )
+
+
+_SIGNALS_RE = re.compile(r"Signals:\**\s+(.+)")
+_BAND_ROW_RE = re.compile(r"^\|\s*([1-4])\s*\|\s*(.+?)\s*\|$", re.MULTILINE)
+
+
+def _section_bands(text: str, heading: str) -> tuple[str | None, dict[int, str]]:
+    """Machine-read one content-competency section: Signals line + 1–4 band rows.
+
+    Scans from the ``## `` section whose title contains ``heading`` up to the
+    next section, then extracts the ``Signals:`` line and its ``| 1 | … |``
+    band table. Missing section → ``(None, {})``; a drifted section never blocks
+    the loader (the free heuristic path does not need the bands).
+    """
+    match = re.search(rf"^## .*{re.escape(heading)}.*$", text, re.MULTILINE)
+    if match is None:
+        return None, {}
+    start = match.end()
+    nxt = re.search(r"^## ", text[start:], re.MULTILINE)
+    section = text[start:] if nxt is None else text[start : start + nxt.start()]
+    signal_match = _SIGNALS_RE.search(section)
+    signal = signal_match.group(1).strip() if signal_match else None
+    bands = {int(score): row.strip() for score, row in _BAND_ROW_RE.findall(section)}
+    return signal, bands
 
 
 def _parse_knobs(text: str) -> dict[str, object]:

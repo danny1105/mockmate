@@ -129,6 +129,13 @@ class AnswerMeta(BaseModel):
             "landmarks live in the landmarks_path file, never inlined here."
         ),
     )
+    llm_content: LLMContentScores | None = Field(
+        default=None,
+        description=(
+            "Epic 7 / Story 39: LLM-scored structure/ownership CompetencyScores "
+            "with evidence; None until the LLM review stage runs"
+        ),
+    )
 
     @model_validator(mode="after")
     def _end_not_before_start(self) -> AnswerMeta:
@@ -627,6 +634,29 @@ class CompetencyScore(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
     note: str | None = None
+
+
+class LLMContentScores(BaseModel):
+    """Epic 7 / Story 39: per-answer LLM content scores attached to its AnswerMeta.
+
+    Holds the Structure and Ownership competencies the Story 39 review stage
+    scores from the transcript against the rubric's machine-read bands. Each is
+    a full :class:`CompetencyScore` (1–4 + evidence), or ``None`` when that
+    competency stayed *pending* (LLM unavailable / output unparseable — never a
+    crash). ``technical_depth`` is deliberately absent: it is Story 40's job.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    structure: CompetencyScore | None = Field(default=None)
+    ownership: CompetencyScore | None = Field(default=None)
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> LLMContentScores:
+        return cls.model_validate(data)
 
 
 class CompetencyScores(BaseModel):
