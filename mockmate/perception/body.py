@@ -36,8 +36,12 @@ place that imports mediapipe and cv2 (lazily); Stories 23–25 consume the
 - :func:`analyze_gesture` — the Story 25b adapter: reads ``meta.landmarks_path``
   via :func:`load_landmarks` (never a MediaPipe re-run) and returns an updated
   copy with ``body.gesture`` set, preserving existing fields.
-- :func:`_default_engine` / :func:`_build_engine` — the cached process-wide
-  ``HolisticLandmarker`` in VIDEO mode; swapping it touches only this module.
+- :class:`_MonotonicEngine` — the cached process-wide engine in VIDEO mode: a
+  duck-typed ``detect_for_video`` adapter wrapping the ``HolisticLandmarker``
+  and owning the strictly-increasing ``timestamp_ms`` floor VIDEO mode demands
+  across answers (see the class docstring). :func:`_default_engine` /
+  :func:`_build_engine` construct and cache it; swapping the model touches
+  only this module.
 
 No scoring here — that is Story 27 (the rubric's ``eye_contact_target``,
 ``posture_angle_ok`` and ``fidget_variance_max``).
@@ -113,7 +117,11 @@ def extract_landmarks(
     default); the rest are read and skipped, so decode stays cheap but
     inference only runs at the sampled rate. ``t_seconds`` and the monotonic
     ``timestamp_ms`` derive from the reader's fps (falling back to 1.0 when the
-    container omits it, so a timestamp is always well-defined).
+    container omits it, so a timestamp is always well-defined). Because the
+    cached process-wide engine is reused across answers and each answer's
+    counter restarts at 0, the production engine guards strict monotonicity for
+    its whole lifetime (see :class:`_MonotonicEngine`); injected fakes are the
+    test's own contract.
 
     ``engine`` exposes ``detect_for_video(image, timestamp_ms)`` returning a
     result with ``face_landmarks``, ``pose_landmarks``, ``left_hand_landmarks``,
@@ -520,13 +528,48 @@ def _ratio(value: object | None) -> float | None:
     return None if value is None else float(value)
 
 
+class _MonotonicEngine:
+    """Duck-typed ``detect_for_video`` enforcing VIDEO mode's strictly-increasing timestamps.
+
+    ``HolisticLandmarker`` in ``RunningMode.VIDEO`` remembers the last
+    ``timestamp_ms`` it handled and raises ``ValueError: Input timestamp must
+    be monotonically increasing`` on any later, equal, or earlier value.
+    :func:`_build_engine` caches ONE engine process-wide, and every answer's
+    extraction restarts its own counter at 0, so the second answer feeds the
+    shared engine a timestamp no larger than the first answer's last one — a
+    crash only real multi-answer interviews hit.
+
+    The wrapper owns the engine's monotonic floor and never lets it go
+    backward: the caller's candidate passes through while it advances, and a
+    regressing candidate (a new answer or a degenerate container) is bumped to
+    ``floor + 1``. Full surface is ``detect_for_video`` — the only method every
+    caller (and the fakes) needs — so nothing else is exposed.
+    """
+
+    def __init__(self, engine: object) -> None:
+        self._engine = engine
+        self._floor: int | None = None
+
+    def detect_for_video(self, image, timestamp_ms: int) -> object:
+        if self._floor is None or timestamp_ms > self._floor:
+            self._floor = timestamp_ms
+        else:
+            self._floor += 1
+        return self._engine.detect_for_video(image, timestamp_ms=self._floor)
+
+
 @lru_cache(maxsize=1)
 def _build_engine(model_path: str | Path):
-    """A Tasks-API ``HolisticLandmarker`` (VIDEO mode), cached per model path.
+    """The cached process-wide VIDEO-mode landmark engine for ``model_path``.
 
     Loading the model asset is expensive and wrong per-answer — cache it. The
-    lazy import mirrors the faster-whisper/librosa pattern: mediapipe is only
-    pulled when the real engine is actually built, never at import time.
+    VIDEO-mode graph also demands strictly-increasing ``timestamp_ms`` across
+    its whole lifetime, so the cached object is a :class:`_MonotonicEngine`
+    wrapper: one instance owns both the underlying ``HolisticLandmarker`` and
+    the monotonic floor (a separate answer would otherwise reset the counter
+    and crash). The lazy import mirrors the faster-whisper/librosa pattern:
+    mediapipe is only pulled when the real engine is actually built, never at
+    import time.
     """
 
     from mediapipe.tasks.python import BaseOptions
@@ -536,11 +579,12 @@ def _build_engine(model_path: str | Path):
         base_options=BaseOptions(model_asset_path=str(model_path)),
         running_mode=vision_module.RunningMode.VIDEO,
     )
-    return vision_module.HolisticLandmarker.create_from_options(options)
+    landmarker = vision_module.HolisticLandmarker.create_from_options(options)
+    return _MonotonicEngine(landmarker)
 
 
 def _default_engine():
-    """The engine for the configured ``Settings.body_landmarker_model``.
+    """The monotonic-guarded engine for the configured ``Settings.body_landmarker_model``.
 
     Fails loudly when the asset is absent — the gitignored ``.task`` must be
     downloaded once, like a whisper checkpoint — naming the variable to set,
