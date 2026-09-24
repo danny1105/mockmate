@@ -57,6 +57,7 @@ from mockmate.perception.voice import (
     analyze_pitch_energy,
     transcribe_answer,
 )
+from mockmate.scoring.aggregate import overall_score, session_overall
 from mockmate.scoring.heuristics import score_answer
 from mockmate.scoring.rubric import Rubric, get_rubric
 
@@ -123,8 +124,10 @@ def analyze_session(
 
     Enriches each ``session.answers`` entry (transcript + voice metrics), then
     scores each with the Story 20 heuristics — one :class:`AnswerResult` per
-    answer on ``session.results``, index-paired with ``answers``. The live
-    session object the Results tab reads is mutated in place and returned.
+    answer on ``session.results``, index-paired with ``answers``. Story 32 then
+    fills each result's ``overall.delivery_score`` (honest delivery-only rollup)
+    and sets ``session.overall`` to the session-wide mean of those scores. The
+    live session object the Results tab reads is mutated in place and returned.
 
     Precondition: status is ``COMPLETED`` — same stance as ``summarize``: a
     half-run session is a mistake, not something to half-score. ``rubric``
@@ -145,7 +148,13 @@ def analyze_session(
         for meta in session.answers
     ]
     loaded = rubric or get_rubric()
-    session.results = [score_answer(meta, loaded) for meta in session.answers]
+    results = []
+    for meta in session.answers:
+        answer = score_answer(meta, loaded)
+        answer.overall = overall_score(answer.competencies, loaded)
+        results.append(answer)
+    session.results = results
+    session.overall = session_overall(results)
     return session
 
 
