@@ -97,6 +97,18 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 - **Description:** At analysis startup, an objc runtime warning fires: cv2 and av (PyAV) both bundle `libavdevice` (and other FFmpeg libs) into the same process, and duplicate symbol tables "may cause mysterious crashes". Current state: `av==18.1.0` installed; `opencv-python` pinned by the project; `mediapipe` pulls `opencv-contrib-python` (a second cv2 namespace) — three overlapping FFmpeg bundles. Not implicated in ISSUE-3's Metal abort (that crash reproduces in a process that never imports cv2 or av), but it is a real race for other decode paths. Verify: no "duplicate libavdevice" runtime warning at app startup or during first analysis. Fix likely: reduce to one FFmpeg provider (drop the redundant opencv variant / pin `av`) when next touching dependencies.
 - **Notes:** Discovered 09/24/2026 while investigating ISSUE-3. Deliberately separate from that crash so each root cause is tracked on its own.
 
+### ISSUE-5 — Second answer's landmark extraction raises "timestamp must be monotonically increasing"
+- **Status:** In review
+- **Priority:** High
+- **Area:** perception (body.py)
+- **Reported:** 09/24/2026
+- **Started:** 09/24/2026
+- **Updated:** 09/24/2026
+- **Branch:** issue-5-monotonic-landmark-timestamps
+- **PR:** https://github.com/danny1105/mockmate/pull/42
+- **Description:** With ISSUE-3's pin applied (MediaPipe actually runs), a real multi-answer session crashes on the SECOND answer's landmark extraction: `ValueError: Input timestamp must be monotonically increasing` from `detect_for_video` in `extract_landmarks`. Root cause (investigated + reproduced live 09/24/2026): `_build_engine` caches ONE process-wide `HolisticLandmarker` (`lru_cache(maxsize=1)`) and, in `RunningMode.VIDEO`, that graph remembers the last `timestamp_ms` it handled and demands strictly-increasing values. Each answer's extraction restarts its own counter at 0 (`round(index * 1000 / fps)`), so the second answer feeds the shared engine a timestamp ≤ the first answer's last — exactly the regression the stateless test fakes (fresh per test) and single-answer E2E clips never exercised. The popular "VFR / degenerate fps metadata" theory was investigated and disproven: a sweep of the formula across fps 0.1–1e6 and real ffmpeg 1000-fps/VFR webms produced only monotonic timestamps (minimum sampled spacing ≈ 133 ms), so container metadata is a red herring for this error. Fix: wrap the cached engine in `_MonotonicEngine` — a duck-typed `detect_for_video` adapter that owns the monotonic floor (passes the caller's candidate through while it advances, else emits `floor + 1`) — so timestamps stay strictly increasing across answers for the engine's whole lifetime. Verify: (1) the live repro — two `extract_landmarks` calls on one shared engine over two clips — completes without raising; (2) new hermetic tests: shared-engine cross-answer monotonicity (fake raises exactly like VIDEO mode) and a clip with degenerate fps metadata; (3) full `pytest` + `ruff` green.
+- **Notes:** Chose the wrapper over attaching a `_mockmate_ts_floor` attribute to the MediaPipe object — state lives on our own adapter, not the library's. Depends on ISSUE-3 (merged in #41) to reach the engine on real clips.
+
 ---
 
 ## Backlog / observations (not yet actionable bugs)

@@ -46,6 +46,27 @@ class FakeEngine:
         return self.result
 
 
+class StrictEngine:
+    """Fake VIDEO-mode engine that raises like MediaPipe when timestamps regress.
+
+    The real ``HolisticLandmarker`` keeps the last ``timestamp_ms`` it handled
+    and rejects any later, equal, or earlier value — this fake mirrors that
+    contract so a regression in ``extract_landmarks`` fails the tests exactly
+    the way production fails.
+    """
+
+    def __init__(self) -> None:
+        self.last: int | None = None
+        self.calls: list[int] = []
+
+    def detect_for_video(self, image, timestamp_ms: int):
+        if self.last is not None and timestamp_ms <= self.last:
+            raise ValueError("Input timestamp must be monotonically increasing.")
+        self.last = timestamp_ms
+        self.calls.append(timestamp_ms)
+        return mm_result()
+
+
 def make_clip(path: str | Path, n_frames: int = 10, fps: float = 20.0) -> None:
     """Write a solid-color n-frame clip at ``fps`` (MJPG/avi — reliable frames)."""
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (64, 48))
@@ -179,6 +200,41 @@ class TestAnalyzeLandmarks:
         updated = body.analyze_landmarks(meta(clip))
         assert updated.body is not None and updated.body.frame_count == 3
         assert len(spy.calls) == 3
+
+
+class TestMonotonicEngine:
+    def test_wrapper_bumps_only_when_candidate_regresses(self):
+        strict = StrictEngine()
+        engine = body._MonotonicEngine(strict)
+        engine.detect_for_video(None, timestamp_ms=0)
+        engine.detect_for_video(None, timestamp_ms=400)
+        engine.detect_for_video(None, timestamp_ms=100)
+        assert strict.calls == [0, 400, 401]
+
+    def test_shared_engine_second_answer_keeps_moving_forward(self, tmp_path):
+        clip_a = tmp_path / "a_001.avi"
+        make_clip(clip_a)
+        clip_b = tmp_path / "a_002.avi"
+        make_clip(clip_b)
+        strict = StrictEngine()
+        engine = body._MonotonicEngine(strict)
+        frames_a = body.extract_landmarks(clip_a, engine=engine, sample_fps=5.0)
+        frames_b = body.extract_landmarks(clip_b, engine=engine, sample_fps=5.0)
+        # one shared engine, two answers: answer 1 uses candidates 0/200/400,
+        # answer 2 restarts at 0 but must keep moving past answer 1's last ts
+        assert len(frames_a) == len(frames_b) == 3
+        assert strict.calls == [0, 200, 400, 401, 402, 403]
+        assert all(b > a for a, b in zip(strict.calls, strict.calls[1:]))
+
+    def test_degenerate_fps_container_still_emits_monotonic_timestamps(self, tmp_path):
+        clip = tmp_path / "deg.avi"
+        make_clip(clip, n_frames=1001, fps=1000.0)
+        strict = StrictEngine()
+        engine = body._MonotonicEngine(strict)
+        frames = body.extract_landmarks(clip, engine=engine, sample_fps=5.0)
+        assert [f.t_seconds for f in frames] == [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+        assert strict.calls == [0, 200, 400, 600, 800, 1000]
+        assert all(b > a for a, b in zip(strict.calls, strict.calls[1:]))
 
 
 class TestDefaultEngine:
