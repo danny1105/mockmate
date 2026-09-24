@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import threading
 
+from mockmate.llm.client import LLMClient
+from mockmate.llm.review import score_content
 from mockmate.models import AnswerMeta, Session, SessionStatus
 from mockmate.perception.body import (
     analyze_eye_contact,
@@ -68,20 +70,26 @@ def analyze_answer(
     whisper_model: object | None = None,
     language: str | None = None,
     landmarker_engine: object | None = None,
+    llm_client: LLMClient | None = None,
+    rubric: Rubric | None = None,
 ) -> AnswerMeta:
     """Run every Epic 4 + Epic 5 stage over one answer; return an updated copy.
 
     Order matters: transcription feeds pace/fillers/pauses, pitch/energy reads
     the waveform, and landmarks read the video — each independent once the
     transcript exists; eye contact, posture, and gesture re-derive from the
-    cached landmarks (Stories 23–25), never a MediaPipe re-run. Every stage is
-    skipped when its output is already present (``analyze_session`` may be
-    re-run over a partially analyzed session). Doesn't mutate ``meta`` (frozen).
+    cached landmarks (Stories 23–25), never a MediaPipe re-run. The Story 39
+    LLM content stage runs last, once the transcript exists (Epic 7 — slow,
+    like Whisper). Every stage is skipped when its output is already present
+    (``analyze_session`` may be re-run over a partially analyzed session).
+    Doesn't mutate ``meta`` (frozen).
 
     ``whisper_model`` / ``landmarker_engine`` are duck-typed injection seams
     accepted by ``perception.voice.transcribe`` and ``perception.body``
     respectively (``None`` = the configured cached engine) — the seams that
-    keep tests off real checkpoints.
+    keep tests off real checkpoints. ``llm_client`` is the same seam for the
+    LLM (``None`` = :func:`mockmate.llm.client.get_client`); an unavailable
+    backend degrades inside the stage to ``note="… pending"``, never raising.
     """
 
     current = meta
@@ -109,6 +117,8 @@ def analyze_answer(
         current.body is None or current.body.gesture is None
     ):
         current = analyze_gesture(current)
+    if current.transcript is not None and current.llm_content is None:
+        current = score_content(current, client=llm_client, rubric=rubric)
     return current
 
 
@@ -119,6 +129,7 @@ def analyze_session(
     language: str | None = None,
     rubric: Rubric | None = None,
     landmarker_engine: object | None = None,
+    llm_client: LLMClient | None = None,
 ) -> Session:
     """Analyze every answer of a completed session and store its results.
 
@@ -129,9 +140,14 @@ def analyze_session(
     and sets ``session.overall`` to the session-wide mean of those scores. The
     live session object the Results tab reads is mutated in place and returned.
 
+    With ``llm_client`` given (or ``None`` → the cached default), the Story 39
+    LLM content stage fills ``structure`` / ``ownership`` per answer; an
+    unavailable backend degrades inside the stage (those stay ``None``), so the
+    delivery half of ``overall`` is unaffected. ``rubric`` defaults to the
+    process-wide one from ``docs/rubric.md``.
+
     Precondition: status is ``COMPLETED`` — same stance as ``summarize``: a
-    half-run session is a mistake, not something to half-score. ``rubric``
-    defaults to the process-wide one from ``docs/rubric.md``.
+    half-run session is a mistake, not something to half-score.
     """
 
     if session.status is not SessionStatus.COMPLETED:
@@ -144,6 +160,8 @@ def analyze_session(
             whisper_model=whisper_model,
             language=language,
             landmarker_engine=landmarker_engine,
+            llm_client=llm_client,
+            rubric=rubric,
         )
         for meta in session.answers
     ]
@@ -164,13 +182,15 @@ def start_background_analysis(
     whisper_model: object | None = None,
     language: str | None = None,
     landmarker_engine: object | None = None,
+    llm_client: LLMClient | None = None,
 ) -> threading.Thread:
     """Kick :func:`analyze_session` onto a daemon thread and return it.
 
     Whisper over a whole interview is minutes of work, so the heavy path never
     runs on a UI handler: the interview's completion callback starts this
-    thread, and the Results tab polls until ``session.results`` fills.
-    ``daemon=True`` keeps the thread from holding the app open at shutdown.
+    thread, and the Results tab polls until ``session.results`` fills. The
+    Story 39 LLM stage rides the same thread (equally slow). ``daemon=True``
+    keeps the thread from holding the app open at shutdown.
     """
 
     thread = threading.Thread(
@@ -180,6 +200,7 @@ def start_background_analysis(
             "whisper_model": whisper_model,
             "language": language,
             "landmarker_engine": landmarker_engine,
+            "llm_client": llm_client,
         },
         daemon=True,
         name="mockmate-voice-analysis",

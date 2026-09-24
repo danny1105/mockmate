@@ -75,12 +75,22 @@ def score_answer(meta: AnswerMeta, rubric: Rubric) -> AnswerResult:
     Feeds both ``meta.voice`` and ``meta.body`` (Story 25'd ``BodyMetrics``) to
     the scorer. ``overall`` is emitted unscored (``delivery_score=None``): the
     honest rollup belongs to Story 32's weighted aggregation, not here.
+
+    When the Story 39 LLM stage ran (``meta.llm_content``), its Structure and
+    Ownership ``CompetencyScore``s replace the default content stubs — filled
+    scores, or stay ``None``/``note="LLM required"`` when the stage never ran.
     """
 
+    competencies = score_voice(meta.voice, rubric, meta.body)
+    if meta.llm_content is not None:
+        if meta.llm_content.structure is not None:
+            competencies.structure = meta.llm_content.structure
+        if meta.llm_content.ownership is not None:
+            competencies.ownership = meta.llm_content.ownership
     return AnswerResult(
         answer_id=meta.answer_id,
         question_id=meta.question_id,
-        competencies=score_voice(meta.voice, rubric, meta.body),
+        competencies=competencies,
         overall=OverallScore(),
     )
 
