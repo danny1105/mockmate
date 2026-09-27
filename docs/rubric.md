@@ -172,3 +172,21 @@ Weighted average, then map to a recommendation. Weights are tunable per role.
 
 The LLM persona review (Epic 7) receives this exact object plus the transcript, fills the `null`
 content scores, and writes the hiring-manager-voiced narrative — using this evidence, not inventing new facts.
+
+## Persona / review voice
+
+The narrative assessment for each answer, written as a hiring manager / principal engineer
+would deliver it in a debrief. It is a **synthesis of the scores and evidence above, never
+an independent re-judgment** — the model narrates what the graders already decided.
+
+**Voice:** a senior engineer's debrief to a peer: direct, specific, unhedged. Names the
+evidence rather than gesturing at it. No praise inflation, no warm-up filler.
+
+**Rules:**
+- Never re-score, re-rank, or contradict a competency score you were given.
+- Never assert a fact that is not in the evidence lines or the transcript.
+- Never praise an answer scored 1 or 2; name the gap and what would close it.
+- When a competency was not applicable (no depth on a behavioral question) or could not be
+  scored, say so plainly; do not fill the gap with speculation.
+- One narrative per answer, not one per competency; say which competency a sentence is about.
+- No new facts, no questions back to the candidate, no advice to the interviewer.

@@ -25,9 +25,11 @@ WEIGHTS_TABLE = """| Competency | Default weight | Source |
 """
 
 
-def write_rubric(tmp_path: Path, knobs: str) -> Path:
+def write_rubric(tmp_path: Path, knobs: str, bands: str = "") -> Path:
     path = tmp_path / "rubric.md"
-    path.write_text(knobs + "\n## Rolling up\n" + WEIGHTS_TABLE, encoding="utf-8")
+    path.write_text(
+        knobs + "\n## Rolling up\n" + WEIGHTS_TABLE + bands, encoding="utf-8"
+    )
     return path
 
 
@@ -149,3 +151,167 @@ class TestLoadRubric:
         assert r.structure_bands == {}
         assert r.ownership_bands == {}
         assert r.technical_depth_bands == {}
+
+
+# Story 41a: the weighted-score band list and the persona voice/rules. The
+# boundary case is 1.75, which the rubric gives to "No hire" via a separate
+# `1.75–2.49` row — `hi_closed` is what keeps a lookup from answering
+# "Strong no hire" for it, so it is pinned here rather than trusted.
+OVERALL_BAND_LIST = """- `< 1.75` → Strong no hire
+- `1.75–2.49` → No hire
+- `2.50–3.24` → Hire
+- `≥ 3.25` → Strong hire
+"""
+
+
+def band_labels(r: Rubric) -> list[str]:
+    return [b.label for b in r.overall_bands]
+
+
+def band_named(r: Rubric, label: str):
+    return next(b for b in r.overall_bands if b.label == label)
+
+
+class TestOverallBands:
+    def test_loads_every_band_from_the_real_rubric(self):
+        assert band_labels(load_rubric(RUBRIC)) == [
+            "Strong no hire",
+            "No hire",
+            "Hire",
+            "Strong hire",
+        ]
+
+    def test_open_ended_low_band_is_unbounded_below_and_exclusive(self):
+        band = band_named(load_rubric(RUBRIC), "Strong no hire")
+
+        assert band.lo is None
+        assert band.hi == 1.75
+        assert band.hi_closed is False
+
+    def test_open_ended_high_band_is_unbounded_above(self):
+        band = band_named(load_rubric(RUBRIC), "Strong hire")
+
+        assert band.lo == 3.25
+        assert band.hi is None
+
+    def test_range_band_keeps_both_bounds_closed(self):
+        band = band_named(load_rubric(RUBRIC), "Hire")
+
+        assert (band.lo, band.hi, band.hi_closed) == (2.5, 3.24, True)
+
+    def test_en_dash_ranges_parse(self, tmp_path: Path):
+        """The rubric separates ranges with an en-dash; a plain '-' split misses them."""
+        path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n", OVERALL_BAND_LIST)
+
+        assert band_labels(load_rubric(path)) == [
+            "Strong no hire",
+            "No hire",
+            "Hire",
+            "Strong hire",
+        ]
+
+    def test_hyphen_ranges_also_parse(self, tmp_path: Path):
+        path = write_rubric(
+            tmp_path,
+            "- `wpm_ideal = (120, 160)`\n",
+            OVERALL_BAND_LIST.replace("–", "-"),
+        )
+
+        assert band_labels(load_rubric(path)) == [
+            "Strong no hire",
+            "No hire",
+            "Hire",
+            "Strong hire",
+        ]
+
+    def test_the_1_75_boundary_belongs_to_no_hire_not_strong_no_hire(self, tmp_path: Path):
+        """A 1.75 score is in `1.75–2.49`, not `< 1.75`: hi_closed decides this."""
+        path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n", OVERALL_BAND_LIST)
+        bands = load_rubric(path).overall_bands
+
+        def first_match(score: float) -> str | None:
+            for band in bands:
+                low_ok = band.lo is None or score >= band.lo
+                if band.hi is None:
+                    high_ok = True
+                else:
+                    high_ok = score <= band.hi if band.hi_closed else score < band.hi
+                if low_ok and high_ok:
+                    return band.label
+            return None
+
+        assert first_match(1.75) == "No hire"
+        assert first_match(1.74) == "Strong no hire"
+        assert first_match(2.49) == "No hire"
+        assert first_match(2.50) == "Hire"
+        assert first_match(3.25) == "Strong hire"
+
+    def test_missing_band_list_is_empty_not_fatal(self, tmp_path: Path):
+        path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n")
+
+        r = load_rubric(path)
+
+        assert r.overall_bands == []
+        assert r.weights["presence"] == 0.15  # loader still produces a usable rubric
+
+
+class TestPersonaVoice:
+    def test_voice_paragraph_loads_from_the_real_rubric(self):
+        voice = load_rubric(RUBRIC).persona_voice
+
+        assert voice is not None
+        assert voice.startswith("a senior engineer's debrief to a peer")
+        assert "No praise inflation" in voice
+
+    def test_voice_joins_a_wrapped_paragraph_into_one_line(self, tmp_path: Path):
+        path = write_rubric(
+            tmp_path,
+            "- `wpm_ideal = (120, 160)`\n",
+            "## Persona / review voice\n\n**Voice:** direct, specific,\nunhedged.\n",
+        )
+
+        assert load_rubric(path).persona_voice == "direct, specific, unhedged."
+
+    def test_rules_load_from_the_real_rubric(self):
+        rules = load_rubric(RUBRIC).persona_rules
+
+        assert len(rules) == 6
+        assert rules[0] == (
+            "Never re-score, re-rank, or contradict a competency score you were given."
+        )
+        assert "not applicable" in rules[3]
+        assert rules[3].endswith("do not fill the gap with speculation.")
+
+    def test_rules_join_a_wrapped_bullet_into_one_rule(self, tmp_path: Path):
+        """A rule wrapped over two source lines must stay ONE rule — a silently
+        truncated rule would weaken a constraint the model is told it must obey."""
+        path = write_rubric(
+            tmp_path,
+            "- `wpm_ideal = (120, 160)`\n",
+            "## Persona / review voice\n\n**Rules:**\n"
+            "- When a competency was not applicable or could not\n  be scored, say so plainly.\n",
+        )
+
+        expected = (
+            "When a competency was not applicable or could not be scored, say so plainly."
+        )
+        assert load_rubric(path).persona_rules == [expected]
+
+    def test_voice_label_is_not_parsed_as_a_rule(self, tmp_path: Path):
+        path = write_rubric(
+            tmp_path,
+            "- `wpm_ideal = (120, 160)`\n",
+            "## Persona / review voice\n\n**Voice:** blunt.\n\n**Rules:**\n- Be brief.\n",
+        )
+
+        r = load_rubric(path)
+
+        assert r.persona_voice == "blunt."
+        assert r.persona_rules == ["Be brief."]
+
+    def test_missing_persona_section_is_empty_not_fatal(self, tmp_path: Path):
+        r = load_rubric(write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n"))
+
+        assert r.persona_voice is None
+        assert r.persona_rules == []
+        assert r.weights["presence"] == 0.15
