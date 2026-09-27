@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from mockmate.llm.client import LLMError
 from mockmate.llm.depth import grade_technical_depth
 from mockmate.models import Question
 from mockmate.scoring.rubric import Rubric
@@ -193,3 +194,75 @@ class TestNoReferencePoints:
         assert client.prompts == []
 
 
+class TestMessyAttributions:
+    def test_double_attribution_counts_as_covered_once(self, technical):
+        result, _ = grade(reply([2], [1, 2, 3]), technical)
+
+        assert result.evidence.count(f"covered [2]: {point(technical, 2)}") == 1
+        assert all("missed [2]" not in line for line in result.evidence)
+
+    def test_repeats_count_once_in_first_seen_order(self, technical):
+        result, _ = grade(reply([3, 1, 3], []), technical)
+
+        assert result.evidence == [
+            f"covered [3]: {point(technical, 3)}",
+            f"covered [1]: {point(technical, 1)}",
+        ]
+
+    @pytest.mark.parametrize("junk", [0, 6, -1, True, None, "two", [3], {}])
+    def test_out_of_range_and_non_numeric_entries_are_dropped(self, technical, junk):
+        response = '{"score": 3, "covered": [%s, 1], "missed": []}' % json.dumps(junk)
+
+        result, _ = grade(response, technical)
+
+        assert result.evidence == [f"covered [1]: {point(technical, 1)}"]
+        assert "of 5 reference points" in (result.note or "")
+
+    def test_all_missed_is_a_grade_not_a_failure(self, technical):
+        result, _ = grade(reply([], [1, 2, 3, 4, 5], 1), technical)
+
+        assert result.score == 1
+        assert all(line.startswith("missed [") for line in result.evidence)
+
+
+class TestDegradation:
+    @pytest.mark.parametrize(
+        "rubric",
+        [
+            pytest.param(Rubric(), id="no-bands"),
+            pytest.param(
+                Rubric(technical_depth_bands={1: "a", 2: "b", 3: "c"}), id="partial-bands"
+            ),
+        ],
+    )
+    def test_bands_absent_is_pending(self, technical, rubric):
+        result, client = grade(reply([1], []), technical, rubric=rubric)
+
+        assert result.score is None
+        assert "bands missing" in (result.note or "")
+        assert client.prompts == []
+
+    def test_server_unavailable_is_pending(self, technical):
+        result, _ = grade(LLMError("down"), technical)
+
+        assert result.score is None
+        assert "unavailable" in (result.note or "")
+        assert result.evidence == []
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "definitely not JSON",
+            '{"covered": [1], "missed": []}',  # no score
+            '{"score": 9, "covered": [1], "missed": []}',  # outside the 1-4 scale
+            '{"score": 2.5, "covered": [1], "missed": []}',  # no band to round to
+            '{"score": 3, "covered": [], "missed": []}',  # attributes nothing
+            '{"score": 3}',  # no attribution at all
+        ],
+    )
+    def test_unusable_replies_are_pending(self, technical, raw):
+        result, _ = grade(raw, technical)
+
+        assert result.score is None
+        assert result.evidence == []
+        assert "unparseable" in (result.note or "")
