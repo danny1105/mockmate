@@ -30,6 +30,7 @@ from mockmate.llm.depth import grade_technical_depth, score_depth
 from mockmate.models import (
     AnswerMeta,
     CompetencyScore,
+    CompetencyStatus,
     LLMContentScores,
     Question,
     TranscriptionResult,
@@ -64,16 +65,23 @@ def load_bank() -> tuple[Question, Question]:
     return by_id["q_001"], by_id["q_002"]
 
 
-def depth_rubric(signal: str | None = "DEPTH SIGNAL: specificity, trade-offs") -> Rubric:
+def depth_rubric(
+    signal: str | None = "DEPTH SIGNAL: specificity, trade-offs",
+    bands: dict[int, str] | None = None,
+) -> Rubric:
     """Distinctive fake bands — tests assert these travel into the prompt verbatim."""
     return Rubric(
         technical_depth_signal=signal,
-        technical_depth_bands={
-            1: "DEPTH BAND ONE: vague",
-            2: "DEPTH BAND TWO: surface",
-            3: "DEPTH BAND THREE: explains why",
-            4: "DEPTH BAND FOUR: unprompted trade-offs",
-        },
+        technical_depth_bands=(
+            {
+                1: "DEPTH BAND ONE: vague",
+                2: "DEPTH BAND TWO: surface",
+                3: "DEPTH BAND THREE: explains why",
+                4: "DEPTH BAND FOUR: unprompted trade-offs",
+            }
+            if bands is None
+            else bands
+        ),
     )
 
 
@@ -218,6 +226,35 @@ class TestNoReferencePoints:
         assert "not applicable" in (result.note or "")
         assert "pending" not in (result.note or "")
         assert client.prompts == []
+
+    def test_not_applicable_is_typed_not_pending(self, behavioral):
+        """Story 41b: the "no reference points" verdict is final, so it must carry
+        NOT_APPLICABLE rather than the default PENDING — the full rollup treats
+        them oppositely (renormalize vs withhold)."""
+        result, _ = grade(reply([1], []), behavioral)
+
+        assert result.score is None
+        assert result.status is CompetencyStatus.NOT_APPLICABLE
+
+    def test_a_bands_miss_on_a_pointed_question_is_pending(self, technical):
+        """The two no-score paths are told apart by the *question*, not the rubric:
+        points present + bands missing is pending (retryable), because the question
+        still has something to cover. Only a question with no points is settled."""
+        result, _ = grade(reply([1], []), technical, rubric=depth_rubric(bands={}))
+
+        assert result.score is None
+        assert result.status is CompetencyStatus.PENDING
+
+    def test_stripping_the_points_makes_a_technical_question_not_applicable(
+        self, technical
+    ):
+        """Losing its reference points is what makes it settled — the bands are
+        irrelevant, since there is nothing left to cover them against."""
+        result, _ = grade(
+            reply([1], []), technical.model_copy(update={"reference_points": []})
+        )
+
+        assert result.status is CompetencyStatus.NOT_APPLICABLE
 
 
 class TestMessyAttributions:
