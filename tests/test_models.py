@@ -17,6 +17,7 @@ from mockmate.models import (
     BodyMetrics,
     CompetencyScore,
     CompetencyScores,
+    CompetencyStatus,
     FrameLandmarks,
     Landmark,
     OverallScore,
@@ -248,12 +249,14 @@ class TestAnswerResult:
             "evidence": ["eye contact 41% (<60% target)", "3 pauses >4s"],
             "flags": [],
             "note": None,
+            "status": "scored",
         }
         assert data["competencies"]["technical_depth"] == {
             "score": None,
             "evidence": [],
             "flags": ["low specific-term ratio"],
             "note": "LLM required",
+            "status": "pending",
         }
         assert data["overall"] == {
             "delivery_score": 2.6,
@@ -271,7 +274,79 @@ class TestAnswerResult:
         assert cs.evidence == []
         assert cs.flags == []
         assert cs.note is None
+        assert cs.status is CompetencyStatus.PENDING
 
     def test_score_out_of_range_rejected(self):
         with pytest.raises(ValidationError):
             CompetencyScore(score=5)
+
+    def test_output_contract_records_a_not_applicable_status(self):
+        """Pending and not-applicable are the same score=None; the JSON must say which."""
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_002",
+            competencies=CompetencyScores(
+                technical_depth=CompetencyScore(
+                    status=CompetencyStatus.NOT_APPLICABLE,
+                    note="no reference points to cover",
+                )
+            ),
+            overall=OverallScore(),
+        )
+
+        depth = result.to_dict()["competencies"]["technical_depth"]
+
+        assert depth["score"] is None
+        assert depth["status"] == "not_applicable"
+
+
+class TestCompetencyStatus:
+    """Story 41b: finality is typed, inferred from the score, and never faked."""
+
+    def test_a_score_infers_scored(self):
+        assert CompetencyScore(score=3).status is CompetencyStatus.SCORED
+
+    def test_no_score_defaults_to_pending(self):
+        assert CompetencyScore(note="LLM required").status is CompetencyStatus.PENDING
+
+    def test_not_applicable_is_preserved_with_a_null_score(self):
+        cs = CompetencyScore(
+            status=CompetencyStatus.NOT_APPLICABLE, note="no reference points"
+        )
+
+        assert cs.score is None
+        assert cs.status is CompetencyStatus.NOT_APPLICABLE
+
+    def test_explicit_scored_is_kept(self):
+        assert CompetencyScore(score=1, status=CompetencyStatus.SCORED).status is (
+            CompetencyStatus.SCORED
+        )
+
+    def test_a_score_contradicting_not_applicable_is_rejected(self):
+        """The point of the enum: score + not-applicable would silently drop a
+        real score out of the full rollup, so it must fail loudly instead."""
+        with pytest.raises(ValidationError, match="must be scored, not not_applicable"):
+            CompetencyScore(score=3, status=CompetencyStatus.NOT_APPLICABLE)
+
+    def test_a_score_contradicting_explicit_pending_is_rejected(self):
+        with pytest.raises(ValidationError, match="must be scored, not pending"):
+            CompetencyScore(score=3, status=CompetencyStatus.PENDING)
+
+    def test_status_round_trips_through_dict(self):
+        cs = CompetencyScore(status=CompetencyStatus.NOT_APPLICABLE, note="n/a")
+
+        assert CompetencyScore.model_validate(cs.model_dump(mode="json")) == cs
+
+    def test_dict_without_status_still_loads(self):
+        """Persisted sessions from before Story 41b have no status key."""
+        loaded = CompetencyScore.model_validate(
+            {"score": 2, "evidence": ["WPM 138"], "flags": [], "note": None}
+        )
+
+        assert loaded.score == 2
+        assert loaded.status is CompetencyStatus.SCORED
+
+    def test_dict_without_status_infers_pending(self):
+        loaded = CompetencyScore.model_validate({"score": None, "note": "LLM required"})
+
+        assert loaded.status is CompetencyStatus.PENDING

@@ -33,7 +33,13 @@ from __future__ import annotations
 from mockmate.interview.questions import QuestionBank, get_question_bank
 from mockmate.llm.client import LLMClient, get_client
 from mockmate.llm.grader import extract_json_object, grade, score_from
-from mockmate.models import AnswerMeta, CompetencyScore, LLMContentScores, Question
+from mockmate.models import (
+    AnswerMeta,
+    CompetencyScore,
+    CompetencyStatus,
+    LLMContentScores,
+    Question,
+)
 from mockmate.scoring.rubric import Rubric, get_rubric
 
 #: Display name for notes, matching the rubric's section title.
@@ -188,10 +194,11 @@ def _not_applicable(question: Question) -> CompetencyScore:
     Structure/Ownership instead, and a number here would be fabricated.
     """
     return CompetencyScore(
+        status=CompetencyStatus.NOT_APPLICABLE,
         note=(
             f"{_LABEL}: not applicable — {question.topic} question has no reference "
             "points to cover; graded on structure/ownership instead"
-        )
+        ),
     )
 
 
@@ -230,7 +237,7 @@ def score_depth(
     verdict = grade_technical_depth(
         meta.transcript.text, question, rubric or get_rubric(), client or get_client()
     )
-    if verdict.score is None and question.reference_points:
+    if verdict.status is CompetencyStatus.PENDING:
         return meta  # pending: leave the field absent so a re-run retries
     existing = meta.llm_content or LLMContentScores()
     return meta.model_copy(

@@ -624,17 +624,70 @@ class Session(BaseModel):
         return cls.model_validate(data)
 
 
+class CompetencyStatus(str, Enum):
+    """Whether a competency has reached a verdict, and what kind (Epic 7 / Story 41b).
+
+    PENDING and NOT_APPLICABLE are the *same* stored value (``score=None``) with
+    opposite meanings, which is exactly why they must be told apart: a PENDING
+    competency is an open question a re-run may still answer, while a
+    NOT_APPLICABLE one is settled — nothing about it can change, so a re-run must
+    not retry it. Story 41b's ``full_score`` gates on *finality*, so treating the
+    two alike would either withhold every behavioral answer's score (depth is
+    not-applicable there) or report a score over a competency nobody ever judged.
+    """
+
+    PENDING = "pending"
+    SCORED = "scored"
+    NOT_APPLICABLE = "not_applicable"
+
+
 class CompetencyScore(BaseModel):
     """One competency's 1-4 score (None until scored) plus supporting evidence.
 
     Content competencies (technical_depth, structure, ownership) keep ``score=None``
     and surface ``flags`` until the LLM layer lands in Epic 7.
+
+    ``status`` records *finality* separately from the score, because ``score=None``
+    is ambiguous on its own. It is inferred — a non-null score is SCORED — so every
+    existing construction site keeps working unchanged and only the one
+    not-applicable site (``llm/depth.py``) annotates it explicitly.
     """
 
     score: int | None = Field(default=None, ge=1, le=4)
     evidence: list[str] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
     note: str | None = None
+    status: CompetencyStatus = Field(
+        default=CompetencyStatus.PENDING,
+        description=(
+            "inferred SCORED from a non-null score; only NOT_APPLICABLE is ever set "
+            "explicitly (a settled 'this competency does not apply', e.g. Technical "
+            "Depth on a question with no reference points)"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _infer_status(self) -> CompetencyScore:
+        """A score is a verdict, so infer SCORED; reject a self-contradicting score.
+
+        Inferred rather than passed in, so the many existing sites that build a
+        ``CompetencyScore(score=3)`` need no change. The contradiction check is
+        the point of typing the field: an explicit NOT_APPLICABLE *with* a score
+        would otherwise read as "settled, nothing to score" and silently drop a
+        real score out of the rollup. Only an *explicit* status is treated as a
+        claim — the default PENDING is just "not inferred yet", which is why the
+        check reads ``model_fields_set`` rather than the current value.
+        """
+        explicit = self.model_fields_set
+        if self.score is None:
+            return self
+        if "status" in explicit and self.status is not CompetencyStatus.SCORED:
+            raise ValueError(
+                f"CompetencyScore with a score must be {CompetencyStatus.SCORED.value}, "
+                f"not {self.status.value}"
+            )
+        self.status = CompetencyStatus.SCORED
+        return self
 
 
 class LLMContentScores(BaseModel):
