@@ -30,6 +30,9 @@ from mockmate.models import (
 SAMPLE = Path("data/questions/sample_senior_backend.json")
 CONTRACT_COMPETENCIES = {"presence", "communication", "technical_depth", "structure", "ownership"}
 
+#: A behavioral answer's coverage: Technical Depth's 0.30 weight leaves the denominator.
+BEHAVIORAL_COVERAGE = 0.70
+
 
 def sample_questions() -> list[Question]:
     return [Question.from_dict(q) for q in json.loads(SAMPLE.read_text())]
@@ -261,6 +264,7 @@ class TestAnswerResult:
         assert data["overall"] == {
             "delivery_score": 2.6,
             "full_score": None,
+            "full_coverage": None,
             "recommendation": "delivery-only",
         }
 
@@ -350,3 +354,21 @@ class TestCompetencyStatus:
         loaded = CompetencyScore.model_validate({"score": None, "note": "LLM required"})
 
         assert loaded.status is CompetencyStatus.PENDING
+
+
+class TestFullCoverageField:
+    """Story 41b: coverage is part of the contract, and bounded."""
+
+    def test_overall_score_rejects_out_of_range_full_score(self):
+        with pytest.raises(ValidationError):
+            OverallScore(full_score=4.5)
+
+    def test_coverage_above_one_is_rejected(self):
+        """Coverage is a fraction of rubric weight; >1.0 would mean a double count."""
+        with pytest.raises(ValidationError):
+            OverallScore(full_score=3.0, full_coverage=1.4)
+
+    def test_coverage_round_trips_in_the_contract(self):
+        overall = OverallScore(full_score=3.1, full_coverage=BEHAVIORAL_COVERAGE)
+
+        assert OverallScore.from_dict(overall.to_dict()) == overall

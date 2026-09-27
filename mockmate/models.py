@@ -743,11 +743,29 @@ class CompetencyScores(BaseModel):
 
 
 class OverallScore(BaseModel):
-    """Per-answer rollup. ``delivery_score`` is populated by Story 32's weighted
-    aggregation (``None`` = not rolled up yet); ``full_score`` needs Epic 7."""
+    """Per-answer rollup: the delivery score (Story 32) and the full score (Story 41b).
+
+    ``delivery_score`` is a weighted mean over whichever delivery competencies
+    scored. ``full_score`` is the all-five-competency mean, populated **only when
+    every competency is final** — a PENDING one withholds the number rather than
+    reporting over partial weight. ``full_coverage`` says how much rubric weight
+    that score actually spans (1.0 normally; 0.70 on a behavioral answer where
+    Technical Depth is NOT_APPLICABLE and its weight leaves the denominator), so a
+    real score is never presented as a whole-rubric verdict when it isn't one.
+    ``None`` on both means "not rolled up yet", never zero.
+    """
 
     delivery_score: float | None = Field(default=None, ge=1, le=4)
-    full_score: float | None = None
+    full_score: float | None = Field(default=None, ge=1, le=4)
+    full_coverage: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description=(
+            "rubric weight the full_score actually spans, rounded to 2dp; None "
+            "whenever full_score is withheld"
+        ),
+    )
     recommendation: str = "delivery-only"
 
     def to_dict(self) -> dict:
