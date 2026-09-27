@@ -75,15 +75,18 @@ class Rubric(BaseModel):
     # Rollup weights (Story 32)
     weights: dict[str, float] = Field(default_factory=dict)
 
-    # Content-competency bands (Epic 7 / Story 39): the LLM's grading criteria,
-    # machine-read from the rubric's own 1–4 band tables. The LLM prompt is built
-    # from these verbatim, so the rubric stays the source of truth for WHAT makes
-    # a 1 vs a 4, not just for numeric thresholds. Empty dict = section missing
-    # → the LLM reviewer degrades to "pending" rather than inventing criteria.
+    # Content-competency bands (Epic 7 / Stories 39–40): the LLM's grading
+    # criteria, machine-read from the rubric's own 1–4 band tables. The LLM
+    # prompts are built from these verbatim, so the rubric stays the source of
+    # truth for WHAT makes a 1 vs a 4, not just for numeric thresholds. Empty
+    # dict = section missing → the LLM grader degrades to "pending" rather than
+    # inventing criteria.
     structure_signal: str | None = None
     structure_bands: dict[int, str] = Field(default_factory=dict)
     ownership_signal: str | None = None
     ownership_bands: dict[int, str] = Field(default_factory=dict)
+    technical_depth_signal: str | None = None
+    technical_depth_bands: dict[int, str] = Field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")
@@ -99,6 +102,8 @@ _KNOB_FIELDS = frozenset(Rubric.model_fields) - {
     "structure_bands",
     "ownership_signal",
     "ownership_bands",
+    "technical_depth_signal",
+    "technical_depth_bands",
 }
 
 
@@ -128,12 +133,15 @@ def load_rubric(path: str | Path | None = None) -> Rubric:
 
     structure_signal, structure_bands = _section_bands(text, "Structure / Problem-Solving")
     ownership_signal, ownership_bands = _section_bands(text, "Ownership / Seniority")
+    depth_signal, depth_bands = _section_bands(text, "Technical Depth")
     return Rubric(
         **{**knobs, "weights": weights},
         structure_signal=structure_signal,
         structure_bands=structure_bands,
         ownership_signal=ownership_signal,
         ownership_bands=ownership_bands,
+        technical_depth_signal=depth_signal,
+        technical_depth_bands=depth_bands,
     )
 
 
