@@ -160,15 +160,35 @@ Weighted average, then map to a recommendation. Weights are tunable per role.
 ```json
 {
   "competencies": {
-    "presence":      { "score": 2, "evidence": ["eye contact 41% (<60% target)", "3 pauses >4s", "energy dropped 2nd half"] },
-    "communication": { "score": 3, "evidence": ["WPM 138", "4.1 fillers/min"] },
-    "technical_depth":  { "score": null, "flags": ["low specific-term ratio"], "note": "LLM required" },
-    "structure":        { "score": null, "flags": ["no clear Result"], "note": "LLM required" },
-    "ownership":        { "score": null, "flags": ["we/I ratio high"], "note": "LLM required" }
+    "presence":      { "score": 2, "evidence": ["eye contact 41% (<60% target)", "3 pauses >4s", "energy dropped 2nd half"], "status": "scored" },
+    "communication": { "score": 3, "evidence": ["WPM 138", "4.1 fillers/min"], "status": "scored" },
+    "technical_depth":  { "score": null, "flags": ["low specific-term ratio"], "note": "LLM required", "status": "pending" },
+    "structure":        { "score": null, "flags": ["no clear Result"], "note": "LLM required", "status": "pending" },
+    "ownership":        { "score": null, "flags": ["we/I ratio high"], "note": "LLM required", "status": "pending" }
   },
-  "overall": { "delivery_score": 2.6, "full_score": null, "recommendation": "delivery-only" }
+  "overall": { "delivery_score": 2.6, "full_score": null, "full_coverage": null, "recommendation": "delivery-only" }
 }
 ```
+
+**Competency `status`** distinguishes a *pending* competency from a *not applicable* one, because
+both store `score: null` and mean opposite things. `pending` is an open question a re-run may still
+answer; `not_applicable` is settled — e.g. Technical Depth on a behavioral question with no
+`reference_points`, where a number would be fabricated and a re-run must not retry.
+
+**`full_score` and `full_coverage`** (Epic 7 / Story 41b). `full_score` is the weighted mean over all
+five competencies, emitted **only when every competency is final** — one `pending` competency
+withholds the number rather than reporting a verdict over the weight that happens to have arrived.
+A `not_applicable` competency is settled rather than unknown, so it drops out of the denominator,
+the remaining weight is renormalized, and `full_coverage` reports how much of the rubric that score
+actually spans: `1.0` normally, `0.70` on a behavioral answer (Technical Depth's `0.30` leaves the
+denominator). Both are `null` together. `recommendation` is emitted from the band list above only
+once a `full_score` exists; otherwise it stays `delivery-only`, so an unresolved answer never
+carries a verdict nobody earned.
+
+At the **session** level, `full_score` and `full_coverage` are each the mean over the answers that
+produced them (option A, the same rule as `delivery_score`) — an unresolved answer is skipped, not
+counted as a zero, and the two share a denominator so a mixed session reports what it really
+covered rather than a flattering 1.0.
 
 The LLM persona review (Epic 7) receives this exact object plus the transcript, fills the `null`
 content scores, and writes the hiring-manager-voiced narrative — using this evidence, not inventing new facts.
