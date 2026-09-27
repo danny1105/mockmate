@@ -28,7 +28,14 @@ _GRADE_TEMPERATURE = 0.1
 _GRADE_MAX_TOKENS = 256
 
 
-def grade(client: LLMClient, prompt: str, *, system: str) -> str | None:
+def grade(
+    client: LLMClient,
+    prompt: str,
+    *,
+    system: str,
+    temperature: float = _GRADE_TEMPERATURE,
+    max_tokens: int = _GRADE_MAX_TOKENS,
+) -> str | None:
     """Run one grading completion; ``None`` when the backend is unreachable.
 
     Owns the sampling options every grader shares, so the temperature is tuned
@@ -36,13 +43,23 @@ def grade(client: LLMClient, prompt: str, *, system: str) -> str | None:
     rather than raising: the LLM is an upgrade layer, never a dependency, and
     the caller turns ``None`` into a *pending* competency — never a crash that
     would discard finished analysis. Any other exception propagates unchanged.
+
+    ``temperature`` / ``max_tokens`` are keyword-only and default to the shared
+    grading options, so a caller that needs a different envelope (Story 41c's
+    persona writes a paragraph, not a score) widens it here instead of reaching
+    past this seam into ``client.complete`` — which would reintroduce exactly
+    the per-call-site drift this function exists to prevent. The *reason* a
+    caller overrides stays its own decision: the persona raises the token budget
+    but deliberately keeps this temperature, because a narrative that must agree
+    with scores it was handed has more to lose from a varied retelling than from
+    a clipped one.
     """
     try:
         return client.complete(
             prompt,
             system=system,
-            temperature=_GRADE_TEMPERATURE,
-            max_tokens=_GRADE_MAX_TOKENS,
+            temperature=temperature,
+            max_tokens=max_tokens,
         )
     except LLMError:
         return None
