@@ -76,9 +76,10 @@ def score_answer(meta: AnswerMeta, rubric: Rubric) -> AnswerResult:
     the scorer. ``overall`` is emitted unscored (``delivery_score=None``): the
     honest rollup belongs to Story 32's weighted aggregation, not here.
 
-    When the Story 39 LLM stage ran (``meta.llm_content``), its Structure and
-    Ownership ``CompetencyScore``s replace the default content stubs — filled
-    scores, or stay ``None``/``note="LLM required"`` when the stage never ran.
+    When the Epic 7 LLM stages ran (``meta.llm_content``), their Structure,
+    Ownership and Technical Depth ``CompetencyScore``s replace the default content
+    stubs — filled scores, a final "not applicable" note for a question with no
+    reference points, or the ``note="LLM required"`` stub when a stage never ran.
     """
 
     competencies = score_voice(meta.voice, rubric, meta.body)
@@ -87,6 +88,8 @@ def score_answer(meta: AnswerMeta, rubric: Rubric) -> AnswerResult:
             competencies.structure = meta.llm_content.structure
         if meta.llm_content.ownership is not None:
             competencies.ownership = meta.llm_content.ownership
+        if meta.llm_content.technical_depth is not None:
+            competencies.technical_depth = meta.llm_content.technical_depth
     return AnswerResult(
         answer_id=meta.answer_id,
         question_id=meta.question_id,

@@ -43,7 +43,9 @@ from __future__ import annotations
 
 import threading
 
+from mockmate.interview.questions import QuestionBank
 from mockmate.llm.client import LLMClient
+from mockmate.llm.depth import score_depth
 from mockmate.llm.review import score_content
 from mockmate.models import AnswerMeta, Session, SessionStatus
 from mockmate.perception.body import (
@@ -72,15 +74,17 @@ def analyze_answer(
     landmarker_engine: object | None = None,
     llm_client: LLMClient | None = None,
     rubric: Rubric | None = None,
+    question_bank: QuestionBank | None = None,
 ) -> AnswerMeta:
     """Run every Epic 4 + Epic 5 stage over one answer; return an updated copy.
 
     Order matters: transcription feeds pace/fillers/pauses, pitch/energy reads
     the waveform, and landmarks read the video — each independent once the
     transcript exists; eye contact, posture, and gesture re-derive from the
-    cached landmarks (Stories 23–25), never a MediaPipe re-run. The Story 39
-    LLM content stage runs last, once the transcript exists (Epic 7 — slow,
-    like Whisper). Every stage is skipped when its output is already present
+    cached landmarks (Stories 23–25), never a MediaPipe re-run. The Epic 7 LLM
+    content stages run last, once the transcript exists (slow, like Whisper):
+    Story 39 fills structure/ownership, Story 40 adds reference-anchored depth.
+    Each stage is skipped when its output is already present
     (``analyze_session`` may be re-run over a partially analyzed session).
     Doesn't mutate ``meta`` (frozen).
 
@@ -89,7 +93,11 @@ def analyze_answer(
     respectively (``None`` = the configured cached engine) — the seams that
     keep tests off real checkpoints. ``llm_client`` is the same seam for the
     LLM (``None`` = :func:`mockmate.llm.client.get_client`); an unavailable
-    backend degrades inside the stage to ``note="… pending"``, never raising.
+    backend degrades inside a stage to ``note="… pending"``, never raising.
+    ``question_bank`` is Story 40's seam for the reference points a depth grade
+    is anchored to (``None`` = the cached ``get_question_bank``); the two LLM
+    stages read it independently, so a session analyzed before Story 40 landed
+    gains depth on a re-run without re-grading structure/ownership.
     """
 
     current = meta
@@ -119,6 +127,10 @@ def analyze_answer(
         current = analyze_gesture(current)
     if current.transcript is not None and current.llm_content is None:
         current = score_content(current, client=llm_client, rubric=rubric)
+    if current.transcript is not None and (
+        current.llm_content is None or current.llm_content.technical_depth is None
+    ):
+        current = score_depth(current, client=llm_client, rubric=rubric, bank=question_bank)
     return current
 
 
@@ -130,6 +142,7 @@ def analyze_session(
     rubric: Rubric | None = None,
     landmarker_engine: object | None = None,
     llm_client: LLMClient | None = None,
+    question_bank: QuestionBank | None = None,
 ) -> Session:
     """Analyze every answer of a completed session and store its results.
 
@@ -140,11 +153,13 @@ def analyze_session(
     and sets ``session.overall`` to the session-wide mean of those scores. The
     live session object the Results tab reads is mutated in place and returned.
 
-    With ``llm_client`` given (or ``None`` → the cached default), the Story 39
-    LLM content stage fills ``structure`` / ``ownership`` per answer; an
-    unavailable backend degrades inside the stage (those stay ``None``), so the
-    delivery half of ``overall`` is unaffected. ``rubric`` defaults to the
-    process-wide one from ``docs/rubric.md``.
+    With ``llm_client`` given (or ``None`` → the cached default), the Epic 7 LLM
+    content stages fill ``structure`` / ``ownership`` (Story 39) and
+    ``technical_depth`` (Story 40) per answer; an unavailable backend degrades
+    inside a stage (those stay ``None``), so the delivery half of ``overall`` is
+    unaffected. ``rubric`` defaults to the process-wide one from
+    ``docs/rubric.md``; ``question_bank`` to the cached one from
+    ``settings.questions_root``.
 
     Precondition: status is ``COMPLETED`` — same stance as ``summarize``: a
     half-run session is a mistake, not something to half-score.
@@ -162,6 +177,7 @@ def analyze_session(
             landmarker_engine=landmarker_engine,
             llm_client=llm_client,
             rubric=rubric,
+            question_bank=question_bank,
         )
         for meta in session.answers
     ]
@@ -183,13 +199,14 @@ def start_background_analysis(
     language: str | None = None,
     landmarker_engine: object | None = None,
     llm_client: LLMClient | None = None,
+    question_bank: QuestionBank | None = None,
 ) -> threading.Thread:
     """Kick :func:`analyze_session` onto a daemon thread and return it.
 
     Whisper over a whole interview is minutes of work, so the heavy path never
     runs on a UI handler: the interview's completion callback starts this
     thread, and the Results tab polls until ``session.results`` fills. The
-    Story 39 LLM stage rides the same thread (equally slow). ``daemon=True``
+    Epic 7 LLM stages ride the same thread (equally slow). ``daemon=True``
     keeps the thread from holding the app open at shutdown.
     """
 
@@ -201,6 +218,7 @@ def start_background_analysis(
             "language": language,
             "landmarker_engine": landmarker_engine,
             "llm_client": llm_client,
+            "question_bank": question_bank,
         },
         daemon=True,
         name="mockmate-voice-analysis",

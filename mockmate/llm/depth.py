@@ -30,10 +30,11 @@ orchestration around it never loses finished analysis. Wiring into
 
 from __future__ import annotations
 
-from mockmate.llm.client import LLMClient
+from mockmate.interview.questions import QuestionBank, get_question_bank
+from mockmate.llm.client import LLMClient, get_client
 from mockmate.llm.grader import extract_json_object, grade, score_from
-from mockmate.models import CompetencyScore, Question
-from mockmate.scoring.rubric import Rubric
+from mockmate.models import AnswerMeta, CompetencyScore, LLMContentScores, Question
+from mockmate.scoring.rubric import Rubric, get_rubric
 
 #: Display name for notes, matching the rubric's section title.
 _LABEL = "Technical Depth"
@@ -192,3 +193,47 @@ def _not_applicable(question: Question) -> CompetencyScore:
             "points to cover; graded on structure/ownership instead"
         )
     )
+
+
+def score_depth(
+    meta: AnswerMeta,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+    bank: QuestionBank | None = None,
+) -> AnswerMeta:
+    """Pipeline stage (Story 40c): reference-anchor one answer's Technical Depth.
+
+    Pure — returns an updated ``AnswerMeta`` (frozen, so a ``model_copy``) or the
+    very same object. Resolves ``meta.question_id`` through the bank, so an
+    answer whose question is not in the bank is left alone rather than guessed
+    at: without the reference points there is nothing to anchor to, and an
+    unresolvable id is a data problem, not a pending grade.
+
+    Writes ``llm_content.technical_depth`` whenever the verdict is *final* —
+    scored, or "not applicable" — and leaves the answer untouched when the
+    grader went pending, so re-running ``analyze_session`` retries it. Finality
+    is decided from the *question*, not from the verdict's text: a question with
+    no reference points can only ever be "not applicable", so a re-run must not
+    call the model again, while a ``score=None`` on a question that *does* have
+    points can only be pending. Mirrors
+    :func:`mockmate.llm.review.score_content`. ``client=None`` /
+    ``rubric=None`` fall back to the cached :func:`get_client` /
+    :func:`get_rubric`, matching how pipeline stages default their engines.
+    """
+    if meta.transcript is None or not meta.transcript.text.strip():
+        return meta
+    try:
+        question = (bank or get_question_bank()).get(meta.question_id)
+    except KeyError:
+        return meta
+    verdict = grade_technical_depth(
+        meta.transcript.text, question, rubric or get_rubric(), client or get_client()
+    )
+    if verdict.score is None and question.reference_points:
+        return meta  # pending: leave the field absent so a re-run retries
+    existing = meta.llm_content or LLMContentScores()
+    return meta.model_copy(
+        update={"llm_content": existing.model_copy(update={"technical_depth": verdict})}
+    )
+

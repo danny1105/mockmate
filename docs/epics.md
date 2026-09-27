@@ -105,7 +105,7 @@ upgrade + validation layer, not a dependency.
 38. LLM client — Ollama wrapper; swappable hosted backend behind same interface
 39. Structure (STAR) + Ownership scoring — linguistic, small-model-friendly
 40. **Reference-anchored depth grading** — grade Technical Depth by coverage of `reference_points`; forbid using knowledge beyond them
-    _Split: 40a shared grader seam (refactor), 40b depth-grading module, 40c model + heuristics + pipeline wiring._
+    _Split: 40a shared grader seam (refactor), 40b1 rubric bands, 40b2 depth-grading module, 40b3 robustness tests, 40c model + heuristics + pipeline wiring._
 41. Persona review — feed transcript + competency scores + evidence; write hiring-manager-voiced narrative using that evidence, not new facts
 42. LLM-as-checker — independent re-score, diff against heuristic scores (calibration)
 43. Results A/B view — your model's score vs. LLM's score side by side

@@ -132,8 +132,9 @@ class AnswerMeta(BaseModel):
     llm_content: LLMContentScores | None = Field(
         default=None,
         description=(
-            "Epic 7 / Story 39: LLM-scored structure/ownership CompetencyScores "
-            "with evidence; None until the LLM review stage runs"
+            "Epic 7 / Stories 39–40: LLM-scored content CompetencyScores with "
+            "evidence (structure, ownership, technical_depth); None until the LLM "
+            "review stage runs"
         ),
     )
 
@@ -637,19 +638,31 @@ class CompetencyScore(BaseModel):
 
 
 class LLMContentScores(BaseModel):
-    """Epic 7 / Story 39: per-answer LLM content scores attached to its AnswerMeta.
+    """Epic 7 / Stories 39–40: per-answer LLM content scores on its AnswerMeta.
 
-    Holds the Structure and Ownership competencies the Story 39 review stage
-    scores from the transcript against the rubric's machine-read bands. Each is
-    a full :class:`CompetencyScore` (1–4 + evidence), or ``None`` when that
-    competency stayed *pending* (LLM unavailable / output unparseable — never a
-    crash). ``technical_depth`` is deliberately absent: it is Story 40's job.
+    Holds the three content competencies: Structure and Ownership (Story 39,
+    graded from the transcript against the rubric's machine-read bands) and
+    Technical Depth (Story 40, graded by coverage of the question's
+    ``reference_points``). Each is a full :class:`CompetencyScore` (1–4 +
+    evidence), or ``None`` when that competency stayed *pending* (LLM
+    unavailable / output unparseable — never a crash).
+
+    ``technical_depth`` may be a *final* ``score=None`` carrying a "not
+    applicable" note — a behavioral question has no reference points to cover.
+    That is an honest answer, not a pending one: it must not be retried.
     """
 
     model_config = ConfigDict(frozen=True)
 
     structure: CompetencyScore | None = Field(default=None)
     ownership: CompetencyScore | None = Field(default=None)
+    technical_depth: CompetencyScore | None = Field(
+        default=None,
+        description=(
+            "Story 40: coverage-graded depth; score=None + a 'not applicable' note "
+            "for a question with no reference_points, or None while still pending"
+        ),
+    )
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")

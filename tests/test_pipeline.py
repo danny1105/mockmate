@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from mockmate import pipeline
+from mockmate.interview.questions import QuestionBank
 from mockmate.llm.client import LLMError
 from mockmate.models import (
     AnswerMeta,
@@ -26,6 +28,7 @@ from mockmate.models import (
     GestureMetrics,
     LLMContentScores,
     PostureMetrics,
+    Question,
     Session,
     SessionStatus,
     TranscriptionResult,
@@ -115,6 +118,32 @@ class FakeModel:
             {"path": audio_path, "word_timestamps": word_timestamps, "language": language}
         )
         return iter(self.segments), self.info
+
+
+#: One canned reply that satisfies every grader: Story 39's score+evidence shape
+#: and Story 40's coverage attribution, so a single fake client can serve all.
+BAND_REPLY = json.dumps(
+    {
+        "score": 3,
+        "evidence": ["names a decision they drove"],
+        "covered": [1],
+        "missed": [2, 3, 4, 5],
+    }
+)
+
+
+def technical_bank() -> QuestionBank:
+    """A bank holding only q_001 — the technical question, with reference points.
+
+    Injected rather than read from disk so the pipeline tests never depend on
+    ``data/questions`` shipping a question whose reference points change.
+    """
+    entries = json.loads(
+        (Path("data/questions") / "sample_senior_backend.json").read_text(encoding="utf-8")
+    )
+    return QuestionBank(
+        questions=tuple(Question.from_dict(e) for e in entries if e["id"] == "q_001")
+    )
 
 
 def meta(
@@ -301,9 +330,7 @@ class FakeLLMClient:
     """Duck-typed LLMClient: valid JSON by default, or raises when told to."""
 
     def __init__(self, response: str | Exception | None = None) -> None:
-        self.response = response if response is not None else json.dumps(
-            {"score": 3, "evidence": ["names a decision they drove"]}
-        )
+        self.response = response if response is not None else BAND_REPLY
         self.calls: list[list[str]] = []
 
     def complete(self, prompt, **kwargs) -> str:
@@ -322,16 +349,20 @@ class TestLLMContentStage:
         wav.write_bytes(b"f")
         model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
         self._performance_voice(monkeypatch)
-        client = FakeLLMClient()
+        client = FakeLLMClient(BAND_REPLY)
 
         updated = pipeline.analyze_answer(
-            meta(audio_path=str(wav)), whisper_model=model, llm_client=client
+            meta(audio_path=str(wav)),
+            whisper_model=model,
+            llm_client=client,
+            question_bank=technical_bank(),
         )
 
-        assert len(client.calls) == 2  # structure + ownership
+        assert len(client.calls) == 3  # structure + ownership + technical depth
         assert updated.llm_content is not None
         assert updated.llm_content.structure.score == 3
         assert updated.llm_content.ownership.score == 3
+        assert updated.llm_content.technical_depth.score == 3
 
     def test_gives_up_when_llm_unavailable_without_losing_delivery(self, tmp_path, monkeypatch):
         wav = tmp_path / "a_001.wav"
@@ -357,6 +388,7 @@ class TestLLMContentStage:
                 "llm_content": LLMContentScores(
                     structure=CompetencyScore(score=2),
                     ownership=CompetencyScore(score=2),
+                    technical_depth=CompetencyScore(score=2),
                 ),
             }
         )
@@ -364,9 +396,36 @@ class TestLLMContentStage:
         self._performance_voice(monkeypatch)
         client = FakeLLMClient()
 
-        pipeline.analyze_answer(m, whisper_model=model, llm_client=client)
+        pipeline.analyze_answer(
+            m, whisper_model=model, llm_client=client, question_bank=technical_bank()
+        )
 
         assert client.calls == []
+
+    def test_depth_stage_runs_when_only_structure_is_scored(self, tmp_path, monkeypatch):
+        """A session analyzed before Story 40 gains depth without re-grading 39."""
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        m = meta(audio_path=str(wav)).model_copy(
+            update={
+                "transcript": TranscriptionResult(text="done"),
+                "llm_content": LLMContentScores(
+                    structure=CompetencyScore(score=2),
+                    ownership=CompetencyScore(score=2),
+                ),
+            }
+        )
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        self._performance_voice(monkeypatch)
+        client = FakeLLMClient(BAND_REPLY)
+
+        updated = pipeline.analyze_answer(
+            m, whisper_model=model, llm_client=client, question_bank=technical_bank()
+        )
+
+        assert len(client.calls) == 1  # depth only; 39's scores are kept as-is
+        assert updated.llm_content.structure.score == 2
+        assert updated.llm_content.technical_depth.score == 3
 
     def test_session_results_carry_content_scores(self, tmp_path, monkeypatch):
         wav = tmp_path / "a_001.wav"
