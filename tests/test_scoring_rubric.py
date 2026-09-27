@@ -129,6 +129,18 @@ class TestLoadRubric:
         assert r.ownership_signal is not None
         assert '"I" vs "we"' in r.ownership_signal
 
+    def test_loads_technical_depth_bands_and_signals(self):
+        r = load_rubric(RUBRIC)
+
+        assert r.technical_depth_bands == {
+            1: "Vague or incorrect; buzzwords without substance; no depth when probed",
+            2: "Surface-level correct; stops at the obvious; little on trade-offs",
+            3: "Correct and reasonably deep; explains *why*, not just *what*; some trade-offs",
+            4: "Deep and precise; discusses alternatives, failure modes, and trade-offs unprompted",
+        }
+        assert r.technical_depth_signal is not None
+        assert "specificity of technical claims" in r.technical_depth_signal
+
     def test_missing_band_section_is_empty_not_fatal(self, tmp_path: Path):
         path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n")
 
@@ -136,3 +148,4 @@ class TestLoadRubric:
 
         assert r.structure_bands == {}
         assert r.ownership_bands == {}
+        assert r.technical_depth_bands == {}
