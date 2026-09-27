@@ -104,6 +104,27 @@ class TestGrade:
         assert call["temperature"] == 0.1
         assert call["max_tokens"] == 256
 
+    def test_the_envelope_can_be_widened_per_caller(self):
+        """Story 41c's persona writes a paragraph rather than a score, and widens
+        the budget here instead of calling ``client.complete`` itself — bypassing
+        this seam is the per-call-site drift this function exists to prevent."""
+        client = FakeClient("ok")
+
+        grade(client, "p", system="s", max_tokens=512)
+
+        call = client.calls[0]
+        assert call["max_tokens"] == 512
+        assert call["temperature"] == 0.1  # unchanged default, not a second guess
+
+    def test_temperature_can_be_overridden_too(self):
+        client = FakeClient("ok")
+
+        grade(client, "p", system="s", temperature=0.7, max_tokens=64)
+
+        call = client.calls[0]
+        assert call["temperature"] == 0.7
+        assert call["max_tokens"] == 64
+
     def test_llm_error_degrades_to_none_instead_of_raising(self):
         assert grade(FakeClient(LLMError("down")), "p", system="s") is None
 

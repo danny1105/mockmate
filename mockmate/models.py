@@ -783,6 +783,14 @@ class AnswerResult(BaseModel):
     question_id: str
     competencies: CompetencyScores = Field(default_factory=CompetencyScores)
     overall: OverallScore
+    narrative: str | None = Field(
+        default=None,
+        description=(
+            "hiring-manager-voiced prose for this answer (Epic 7 / Story 41c), a "
+            "synthesis of the scores and evidence above; None when the persona "
+            "degraded or has not run, never an empty string"
+        ),
+    )
 
     def to_dict(self) -> dict:
         return self.model_dump(mode="json")

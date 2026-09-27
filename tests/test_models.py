@@ -372,3 +372,47 @@ class TestFullCoverageField:
         overall = OverallScore(full_score=3.1, full_coverage=BEHAVIORAL_COVERAGE)
 
         assert OverallScore.from_dict(overall.to_dict()) == overall
+
+
+class TestNarrativeField:
+    """Story 41c: the persona's prose, and its honest absence."""
+
+    def test_it_defaults_to_none(self):
+        assert AnswerResult(
+            answer_id="a_001", question_id="q_001", overall=OverallScore()
+        ).narrative is None
+
+    def test_it_is_not_confused_with_an_empty_narrative(self):
+        """``None`` means the review degraded; ``""`` would mean it ran and said
+        nothing, which is a different (and unfixable) failure."""
+        result = AnswerResult(
+            answer_id="a_001", question_id="q_001", overall=OverallScore()
+        )
+
+        assert result.model_copy(update={"narrative": ""}).narrative == ""
+        assert result.model_copy(update={"narrative": "  "}).narrative == "  "
+
+    def test_it_round_trips_through_dict(self):
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            overall=OverallScore(full_score=3.1),
+            narrative="Clear on trade-offs; the rollout plan never lands.",
+        )
+
+        assert AnswerResult.from_dict(result.to_dict()) == result
+
+    def test_a_session_written_before_the_persona_still_loads(self):
+        """No ``narrative`` key at all — the field has to default, or every
+        persisted pre-41c session becomes unreadable."""
+        loaded = AnswerResult.model_validate(
+            {
+                "answer_id": "a_001",
+                "question_id": "q_001",
+                "competencies": {},
+                "overall": {"delivery_score": 2.6},
+            }
+        )
+
+        assert loaded.narrative is None
+        assert loaded.overall.delivery_score == 2.6

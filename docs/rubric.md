@@ -166,7 +166,8 @@ Weighted average, then map to a recommendation. Weights are tunable per role.
     "structure":        { "score": null, "flags": ["no clear Result"], "note": "LLM required", "status": "pending" },
     "ownership":        { "score": null, "flags": ["we/I ratio high"], "note": "LLM required", "status": "pending" }
   },
-  "overall": { "delivery_score": 2.6, "full_score": null, "full_coverage": null, "recommendation": "delivery-only" }
+  "overall": { "delivery_score": 2.6, "full_score": null, "full_coverage": null, "recommendation": "delivery-only" },
+  "narrative": null
 }
 ```
 
@@ -192,6 +193,12 @@ covered rather than a flattering 1.0.
 
 The LLM persona review (Epic 7) receives this exact object plus the transcript, fills the `null`
 content scores, and writes the hiring-manager-voiced narrative — using this evidence, not inventing new facts.
+
+`narrative` is that prose. The persona is **never asked for a score**, so a model given no
+vocabulary for a number has nothing to invent or revise; it is a synthesis of the fields above, and
+its voice and rules below are passed to it verbatim. It is `null` whenever the review degrades —
+backend down, unusable reply, or these rules not loaded — and a visible absence is preferred to
+prose written without the constraints that hold it to the evidence.
 
 ## Persona / review voice
 
