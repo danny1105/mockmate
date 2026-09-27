@@ -6,8 +6,9 @@ the rubric's **own band tables** — machine-read from ``docs/rubric.md`` by
 rubric is the source of truth for what separates a 1 from a 4, not something
 invented by this module or the model. Transport stays at the
 :class:`~mockmate.llm.client.LLMClient` seam (Story 38): this module builds the
-prompt, calls ``complete``, and parses its own structured output — the client
-never parses.
+prompt and the call, the shared :mod:`mockmate.llm.grader` plumbing (Story 40a)
+decodes the reply, and this module's own rules judge it — the client never
+parses, and neither does the shared plumbing.
 
 Degradation contract (the LLM is an upgrade layer, never a dependency): if
 Ollama is unreachable, returns an unparseable answer, or votes a score outside
@@ -22,9 +23,8 @@ module; Technical Depth is Story 40's separate module (``llm/depth.py``).
 
 from __future__ import annotations
 
-import json
-
-from mockmate.llm.client import LLMClient, LLMError, get_client
+from mockmate.llm.client import LLMClient, get_client
+from mockmate.llm.grader import extract_json_object, grade, score_from
 from mockmate.models import AnswerMeta, CompetencyScore, LLMContentScores
 from mockmate.scoring.rubric import Rubric, get_rubric
 
@@ -104,9 +104,8 @@ def _score_competency(
     if not all(bands.get(key) for key in _BAND_KEYS):
         return CompetencyScore(note=f"{label}: rubric bands missing; pending")
     prompt = _band_prompt(label, signal, bands, transcript)
-    try:
-        raw = client.complete(prompt, system=_SYSTEM_PROMPT, temperature=0.1, max_tokens=256)
-    except LLMError:
+    raw = grade(client, prompt, system=_SYSTEM_PROMPT)
+    if raw is None:
         return CompetencyScore(note=f"{label}: LLM unavailable; pending")
     parsed = _parse_score_response(raw)
     if parsed is None:
@@ -133,31 +132,16 @@ def _band_prompt(
 def _parse_score_response(raw: str) -> tuple[int, list[str]] | None:
     """Validate an LLM completion into ``(score, evidence)``; ``None`` if unusable.
 
-    Tolerant to ```json fences and trailing prose: strips fences, then decodes
-    the first ``{...}`` span. The score must be an integer 1–4 and evidence a
-    list of strings; anything else is judged unusable (→ pending, never a crash).
+    The JSON envelope and the 1–4 score rule come from :mod:`mockmate.llm.grader`
+    (shared with every other grader, so tolerance can't drift between them);
+    the *evidence* half stays here because a band-only grade's evidence is its
+    own rule — a score with no evidence to back it is unusable.
     """
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text[3:]
-        if text.startswith("json"):
-            text = text[4:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
+    data = extract_json_object(raw)
+    if data is None:
         return None
-    if not isinstance(data, dict):
-        return None
-    score = data.get("score")
-    if isinstance(score, float) and score.is_integer():
-        score = int(score)
-    if not isinstance(score, int) or not 1 <= score <= 4:
+    score = score_from(data)
+    if score is None:
         return None
     evidence = data.get("evidence")
     if not isinstance(evidence, list) or not evidence:
