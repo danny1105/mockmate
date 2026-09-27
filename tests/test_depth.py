@@ -1,4 +1,4 @@
-"""Epic 7 / Story 40b: reference-anchored Technical Depth grading tests.
+"""Epic 7 / Story 40b+c: reference-anchored Technical Depth grading + wiring.
 
 Hermetic fake client (no network, no model) answering out-of-band with a canned
 completion or an exception, over the *real* question-bank entries from
@@ -12,7 +12,9 @@ What these pin, in the order the story cares about:
   quotes the question bank, so no line can be something the model invented;
 - a behavioral question gets a "not applicable" note and **no LLM call at all**;
 - a reply that attributes nothing, or says nothing usable, stays pending —
-  score=None, never a raise, never a fabricated number.
+  score=None, never a raise, never a fabricated number;
+- the Story 40c ``score_depth`` stage is *idempotent and honest about pending*:
+  a final verdict is written, a pending one is left absent so a re-run retries.
 """
 
 from __future__ import annotations
@@ -22,9 +24,16 @@ from pathlib import Path
 
 import pytest
 
+from mockmate.interview.questions import QuestionBank
 from mockmate.llm.client import LLMError
-from mockmate.llm.depth import grade_technical_depth
-from mockmate.models import Question
+from mockmate.llm.depth import grade_technical_depth, score_depth
+from mockmate.models import (
+    AnswerMeta,
+    CompetencyScore,
+    LLMContentScores,
+    Question,
+    TranscriptionResult,
+)
 from mockmate.scoring.rubric import Rubric
 
 BANK = Path("data/questions")
@@ -94,6 +103,23 @@ def technical() -> Question:
 def behavioral() -> Question:
     """q_002: no reference points — nothing to anchor a grade to."""
     return load_bank()[1]
+
+
+@pytest.fixture
+def bank() -> QuestionBank:
+    return QuestionBank(questions=load_bank())
+
+
+def answer_for(question: Question, text: str = "the answer") -> AnswerMeta:
+    return AnswerMeta(
+        answer_id="a_001",
+        question_id=question.id,
+        start_ts=0.0,
+        end_ts=10.0,
+        audio_path="/media/a_001.wav",
+        video_path="/media/a_001.mp4",
+        transcript=TranscriptionResult(text=text),
+    )
 
 
 class TestAnchoredGrading:
@@ -266,3 +292,84 @@ class TestDegradation:
         assert result.score is None
         assert result.evidence == []
         assert "unparseable" in (result.note or "")
+
+
+class TestScoreDepthStage:
+    """Story 40c: the pipeline stage — writes final verdicts, retries pending ones."""
+
+    def test_writes_a_scored_verdict(self, technical, bank):
+        client = FakeClient(reply([1, 2, 3, 4, 5], [], 4))
+
+        updated = score_depth(
+            answer_for(technical), client=client, rubric=depth_rubric(), bank=bank
+        )
+
+        assert updated.llm_content is not None
+        assert updated.llm_content.technical_depth.score == 4
+        assert answer_for(technical).llm_content is None  # original untouched
+
+    def test_preserves_structure_and_ownership(self, technical, bank):
+        meta = answer_for(technical).model_copy(
+            update={
+                "llm_content": LLMContentScores(
+                    structure=CompetencyScore(score=3),
+                    ownership=CompetencyScore(score=2),
+                )
+            }
+        )
+        client = FakeClient(reply([1], [2, 3, 4, 5]))
+
+        updated = score_depth(meta, client=client, rubric=depth_rubric(), bank=bank)
+
+        assert updated.llm_content.structure.score == 3
+        assert updated.llm_content.ownership.score == 2
+        assert updated.llm_content.technical_depth.score == 3
+
+    def test_behavioral_not_applicable_is_written_and_never_retried(self, behavioral, bank):
+        client = FakeClient(reply([1], []))
+
+        updated = score_depth(
+            answer_for(behavioral), client=client, rubric=depth_rubric(), bank=bank
+        )
+
+        assert updated.llm_content.technical_depth.score is None
+        assert "not applicable" in (updated.llm_content.technical_depth.note or "")
+
+    def test_pending_is_left_absent_so_a_rerun_retries(self, technical, bank):
+        """A down server must not burn the stage: the field stays absent."""
+        client = FakeClient(LLMError("down"))
+
+        updated = score_depth(
+            answer_for(technical), client=client, rubric=depth_rubric(), bank=bank
+        )
+
+        assert updated.llm_content is None
+
+    def test_garbage_reply_is_left_absent_so_a_rerun_retries(self, technical, bank):
+        client = FakeClient("not json at all")
+
+        updated = score_depth(
+            answer_for(technical), client=client, rubric=depth_rubric(), bank=bank
+        )
+
+        assert updated.llm_content is None
+
+    def test_skips_without_a_transcript(self, technical, bank):
+        meta = answer_for(technical).model_copy(update={"transcript": None})
+        client = FakeClient(reply([1], []))
+
+        updated = score_depth(meta, client=client, rubric=depth_rubric(), bank=bank)
+
+        assert updated.llm_content is None
+        assert client.prompts == []
+
+    def test_unknown_question_is_left_alone(self, technical, bank):
+        """No reference points to anchor to: no call, no fabricated verdict."""
+        meta = answer_for(technical).model_copy(update={"question_id": "q_does_not_exist"})
+        client = FakeClient(reply([1], []))
+
+        updated = score_depth(meta, client=client, rubric=depth_rubric(), bank=bank)
+
+        assert updated.llm_content is None
+        assert client.prompts == []
+

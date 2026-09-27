@@ -210,6 +210,9 @@ class TestScoreAnswer:
                 "llm_content": LLMContentScores(
                     structure=CompetencyScore(score=3, evidence=["clear STAR arc"]),
                     ownership=CompetencyScore(score=2, evidence=["mostly we"]),
+                    technical_depth=CompetencyScore(
+                        score=3, evidence=["covered [1]: names an algorithm"]
+                    ),
                 )
             }
         )
@@ -219,8 +222,25 @@ class TestScoreAnswer:
         assert result.competencies.structure.score == 3
         assert result.competencies.structure.evidence == ["clear STAR arc"]
         assert result.competencies.ownership.score == 2
+        assert result.competencies.technical_depth.score == 3
+        assert result.competencies.technical_depth.evidence == ["covered [1]: names an algorithm"]
         assert result.competencies.presence.score == 3  # delivery untouched
-        assert result.competencies.technical_depth.score is None  # Story 40
+
+    def test_depth_not_applicable_survives_the_merge(self):
+        """A behavioral question's "not applicable" note is an honest final answer."""
+        voice = _voice(wpm=130.0, filler_rate=2.0, pitch_energy=_pitch(0.95), longest=1.0)
+        meta = _meta(voice).model_copy(
+            update={
+                "llm_content": LLMContentScores(
+                    technical_depth=CompetencyScore(note="Technical Depth: not applicable — …")
+                )
+            }
+        )
+
+        result = heuristics.score_answer(meta, RUBRIC)
+
+        assert result.competencies.technical_depth.score is None
+        assert "not applicable" in (result.competencies.technical_depth.note or "")
 
     def test_content_stays_null_without_llm_content(self):
         result = heuristics.score_answer(_meta(_voice(wpm=130.0)), RUBRIC)

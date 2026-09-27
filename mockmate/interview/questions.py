@@ -7,6 +7,8 @@ An empty bank is always a mistake for this tool, so ``load_from_dir`` fails fast
 Exposes deterministic lookup by role: the seam Story 7's role picker and Story 40's
 reference-anchored depth grading consume. Pure functions with an injectable ``root``
 (defaults to ``settings.questions_root``), mirroring ``mockmate.storage``.
+:func:`get_question_bank` is the cached process-wide accessor those callers share
+(``llm/depth.py`` resolves every answer's ``question_id`` against it).
 
 No Gradio, no scoring — just load-and-index.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -96,3 +99,15 @@ class QuestionBank:
 
     def __iter__(self):
         return iter(self.questions)
+
+
+@lru_cache(maxsize=1)
+def get_question_bank() -> QuestionBank:
+    """Process-wide bank from the configured ``Settings.questions_root``.
+
+    The cached app accessor, mirroring ``get_settings`` / ``get_rubric`` /
+    ``get_client``. Loading and validating the whole bank per answer would repeat
+    that work for every segment of every session; the bank is immutable (a frozen
+    dataclass of frozen models), so one process-wide instance is safe to share.
+    """
+    return QuestionBank.load_from_dir()
