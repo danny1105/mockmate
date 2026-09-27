@@ -18,12 +18,20 @@ spans all five competencies and is gated on **finality**, not on coverage:
 Conflating those two states is the failure this module is built to prevent, so
 they are told apart by :class:`~mockmate.models.CompetencyStatus` rather than by
 reading ``score is None``.
+
+Both session rollups share Story 32's approved option A: the session number is
+the **mean of the per-answer numbers**, skipping answers that have none. Each
+resolved answer is one equal data point, so a competency measured in only one
+answer can never dominate the session figure. ``session_full_score`` and
+``session_full_coverage`` deliberately use that same computation and share its
+denominator, so the two session numbers cannot drift apart in how they treat an
+unresolved answer.
 """
 
 from __future__ import annotations
 
 from mockmate.models import AnswerResult, CompetencyScores, CompetencyStatus, OverallScore
-from mockmate.scoring.rubric import OverallBand, Rubric
+from mockmate.scoring.rubric import OverallBand, Rubric, get_rubric
 
 #: Output-contract keys whose weights count toward the delivery score.
 _DELIVERY_KEYS: tuple[str, ...] = ("presence", "communication")
@@ -177,17 +185,73 @@ def session_delivery_score(results: list[AnswerResult]) -> float | None:
     return round(sum(scored) / len(scored), 1)
 
 
+def session_full_score(results: list[AnswerResult]) -> float | None:
+    """Mean of the per-answer full scores, skipping answers that withheld one.
+
+    Same computation as :func:`session_delivery_score` — each resolved answer is
+    one equal data point, and an answer with no full score is skipped rather than
+    counted as zero — so the two session numbers cannot drift apart in how they
+    treat an unscored answer. ``None`` when no answer is fully resolved.
+    """
+    scored = [
+        result.overall.full_score
+        for result in results
+        if result.overall.full_score is not None
+    ]
+    if not scored:
+        return None
+    return round(sum(scored) / len(scored), 1)
+
+
+def session_full_coverage(results: list[AnswerResult]) -> float | None:
+    """Mean of the per-answer coverage over the answers that produced a full score.
+
+    Averages coverage only across answers that were actually resolved (approved
+    option Q4=(a)), mirroring :func:`session_full_score`'s denominator so a
+    mixed session reports what it really covered: three technical answers at 1.0
+    and two behavioral at 0.70 give 0.88, not 1.0. Answers that withheld a full
+    score are skipped, since they have no coverage to contribute.
+    """
+    covered = [
+        result.overall.full_coverage
+        for result in results
+        if result.overall.full_score is not None
+        and result.overall.full_coverage is not None
+    ]
+    if not covered:
+        return None
+    return round(sum(covered) / len(covered), 2)
+
+
 def session_overall(results: list[AnswerResult]) -> OverallScore | None:
     """The session-wide headline rollup, or ``None`` when there are no answers.
 
-    With at least one answer this always returns an :class:`OverallScore`; its
-    ``delivery_score`` is the option-A mean (``None`` when no answer was
-    scored). Display gates on ``delivery_score``, so nothing fake is shown.
+    With at least one answer this always returns an :class:`OverallScore`. Its
+    ``delivery_score`` is the option-A mean (``None`` when no answer was scored);
+    ``full_score`` / ``full_coverage`` are the same means over the fully-resolved
+    answers, and ``recommendation`` is emitted only once a session full score
+    exists. Display gates on whichever numbers are present, so nothing fake is
+    shown.
     """
     if not results:
         return None
+    full = session_full_score(results)
     return OverallScore(
         delivery_score=session_delivery_score(results),
-        full_score=None,
-        recommendation="delivery-only",
+        full_score=full,
+        full_coverage=session_full_coverage(results) if full is not None else None,
+        recommendation=(_band_label(full, _session_bands()) if full is not None else None)
+        or "delivery-only",
     )
+
+
+def _session_bands() -> list[OverallBand]:
+    """Bands for the session verdict, read from the configured rubric.
+
+    :func:`session_overall` takes no ``Rubric`` — it aggregates results that were
+    already scored, and the per-answer rollup has already consulted its caller's
+    rubric. The band list is therefore resolved from the cached accessor. A
+    missing or empty list yields no recommendation rather than an error here, so
+    a rolled-up session is still returned when the rubric drifts.
+    """
+    return get_rubric().overall_bands

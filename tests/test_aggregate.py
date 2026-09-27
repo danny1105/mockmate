@@ -175,6 +175,68 @@ def behavioral(**kwargs) -> CompetencyScores:
     )
 
 
+def scored_result(answer_id: str, **scores) -> AnswerResult:
+    """An answer whose competencies are resolved at the given scores, rolled up."""
+    cs = resolved(**scores)
+    return AnswerResult(
+        answer_id=answer_id,
+        question_id="q_001",
+        competencies=cs,
+        overall=aggregate.overall_score(cs, RUBRIC),
+    )
+
+
+def uniform_result(answer_id: str, score: int) -> AnswerResult:
+    return scored_result(
+        answer_id, presence=score, communication=score, technical_depth=score,
+        structure=score, ownership=score,
+    )
+
+
+class TestSessionFullRollup:
+    def test_mean_of_per_answer_full_scores_skipping_unresolved(self):
+        strong = uniform_result("a_1", 4)
+        weak = uniform_result("a_2", 1)
+
+        assert aggregate.session_full_score([strong, result("a_3", None)]) == 4.0
+        assert aggregate.session_full_score([strong, weak]) == 2.5
+        assert aggregate.session_full_score([]) is None
+
+    def test_all_unresolved_is_none(self):
+        assert aggregate.session_full_score([result("a_1", None), result("a_2", None)]) is None
+        assert aggregate.session_full_coverage([result("a_1", None)]) is None
+
+    def test_mixed_session_averages_coverage_over_resolved_answers(self):
+        """Q4=(a): mean of per-answer coverage, so 3 technical + 2 behavioral
+        reports 0.88 rather than 1.0 or the union's misleading full coverage."""
+        technical = uniform_result("a_1", 3)
+        behavior = scored_result("a_2", technical_depth=None,
+                                 depth_status=CompetencyStatus.NOT_APPLICABLE)
+
+        assert aggregate.session_full_coverage(
+            [technical] * 3 + [behavior] * 2
+        ) == 0.88
+        assert aggregate.session_full_coverage([technical]) == 1.0
+        assert aggregate.session_full_coverage([behavior]) == BEHAVIORAL_COVERAGE
+
+    def test_session_overall_reports_both_numbers(self):
+        overall = aggregate.session_overall([uniform_result("a_1", 4), uniform_result("a_2", 1)])
+
+        assert overall is not None
+        assert overall.full_score == 2.5
+        assert overall.full_coverage == 1.0
+        assert overall.recommendation == "Hire"
+
+    def test_session_overall_falls_back_when_nothing_resolved(self):
+        overall = aggregate.session_overall([result("a_1", 2.6)])
+
+        assert overall is not None
+        assert overall.delivery_score == 2.6
+        assert overall.full_score is None
+        assert overall.full_coverage is None
+        assert overall.recommendation == "delivery-only"
+
+
 class TestFullScore:
     """Story 41b: the full score is gated on finality, not on coverage."""
 
