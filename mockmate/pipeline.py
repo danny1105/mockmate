@@ -10,9 +10,9 @@ answer order, and writes the output back onto the live
   re-running a partially analyzed session only fills the gaps.
 - :func:`analyze_session` — the entry point: enriches ``session.answers`` and
   stores one Story 20 :class:`~mockmate.models.AnswerResult` per answer on
-  ``session.results`` (index-paired with ``answers``). Mutates the session in
-  place and returns it, mirroring how ``interview.session``'s state machine
-  functions mutate.
+  ``session.results`` (index-paired with ``answers``), each carrying its Epic 7
+  persona narrative (Story 41d). Mutates the session in place and returns it,
+  mirroring how ``interview.session``'s state machine functions mutate.
 - :func:`start_background_analysis` — the heavy path: kicks :func:`analyze_session`
   onto a daemon thread so Whisper and MediaPipe never block the UI; the Results
   tab polls ``session.results`` (the ``gr.Timer`` wired in ``ui/tabs.py``)
@@ -46,8 +46,9 @@ import threading
 from mockmate.interview.questions import QuestionBank
 from mockmate.llm.client import LLMClient
 from mockmate.llm.depth import score_depth
+from mockmate.llm.persona import write_narrative
 from mockmate.llm.review import score_content
-from mockmate.models import AnswerMeta, Session, SessionStatus
+from mockmate.models import AnswerMeta, AnswerResult, Session, SessionStatus
 from mockmate.perception.body import (
     analyze_eye_contact,
     analyze_gesture,
@@ -134,6 +135,40 @@ def analyze_answer(
     return current
 
 
+def _narrate_answer(
+    meta: AnswerMeta,
+    answer: AnswerResult,
+    prior: AnswerResult | None,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+) -> AnswerResult:
+    """Story 41d: one answer's persona narrative, carried forward across re-runs.
+
+    ``answer`` must already carry its ``overall`` rollup — the narrative
+    synthesizes the scores and the full score, so it cannot be written before
+    :func:`~mockmate.scoring.aggregate.overall_score` has run.
+
+    ``analyze_session`` rebuilds ``session.results`` from scratch every run, so a
+    prior result is passed in to keep its narrative from being silently thrown
+    away. It is *seeded* first, before anything can fail, so the value is never
+    lost: a degraded stage returns the same object, and a re-run that cannot
+    reach the model leaves the previous debrief intact rather than blanking it.
+
+    A seeded narrative is then reused only while it still describes what the
+    scores now say. Reusing it across a re-run that filled in ``full_score``
+    would leave "not fully scored yet" prose sitting beside a real score, so when
+    the rolled-up numbers moved the narrative is regenerated instead — and if
+    that regeneration degrades, the seeded copy is what survives.
+    """
+    if prior is not None and prior.narrative is not None:
+        answer = answer.model_copy(update={"narrative": prior.narrative})
+        if (prior.competencies, prior.overall) == (answer.competencies, answer.overall):
+            return answer
+    transcript = meta.transcript.text if meta.transcript is not None else ""
+    return write_narrative(answer, transcript, client=client, rubric=rubric)
+
+
 def analyze_session(
     session: Session,
     *,
@@ -157,9 +192,12 @@ def analyze_session(
     content stages fill ``structure`` / ``ownership`` (Story 39) and
     ``technical_depth`` (Story 40) per answer; an unavailable backend degrades
     inside a stage (those stay ``None``), so the delivery half of ``overall`` is
-    unaffected. ``rubric`` defaults to the process-wide one from
-    ``docs/rubric.md``; ``question_bank`` to the cached one from
-    ``settings.questions_root``.
+    unaffected. Story 41d then narrates each answer — strictly after
+    ``overall_score`` has filled ``full_score`` / ``recommendation``, because the
+    narrative is a synthesis of them — carrying any narrative a previous run wrote
+    forward by ``answer_id`` (see :func:`_narrate_answer`). ``rubric`` defaults to
+    the process-wide one from ``docs/rubric.md``; ``question_bank`` to the cached
+    one from ``settings.questions_root``.
 
     Precondition: status is ``COMPLETED`` — same stance as ``summarize``: a
     half-run session is a mistake, not something to half-score.
@@ -182,11 +220,22 @@ def analyze_session(
         for meta in session.answers
     ]
     loaded = rubric or get_rubric()
+    # Snapshot before the rebuild: session.results is reassigned wholesale below,
+    # so the prior narratives have to be captured while they still exist.
+    prior = {result.answer_id: result for result in session.results}
     results = []
     for meta in session.answers:
         answer = score_answer(meta, loaded)
         answer.overall = overall_score(answer.competencies, loaded)
-        results.append(answer)
+        results.append(
+            _narrate_answer(
+                meta,
+                answer,
+                prior.get(answer.answer_id),
+                client=llm_client,
+                rubric=loaded,
+            )
+        )
     session.results = results
     session.overall = session_overall(results)
     return session

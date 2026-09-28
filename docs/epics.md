@@ -107,6 +107,7 @@ upgrade + validation layer, not a dependency.
 40. **Reference-anchored depth grading** — grade Technical Depth by coverage of `reference_points`; forbid using knowledge beyond them
     _Split: 40a shared grader seam (refactor), 40b1 rubric bands, 40b2 depth-grading module, 40b3 robustness tests, 40c model + heuristics + pipeline wiring._
 41. Persona review — feed transcript + competency scores + evidence; write hiring-manager-voiced narrative using that evidence, not new facts
+    _Split: 41a rubric persona voice + rules loader; 41b1 status typing, 41b2 per-answer full score, 41b3 session rollup; 41c1 grade envelope + `AnswerResult.narrative`, 41c2 generator, 41c3 `write_narrative` stage wrapper; 41d pipeline wiring. Prompt-shape assertions deferred to `docs/issues.md` ISSUE-6._
 42. LLM-as-checker — independent re-score, diff against heuristic scores (calibration)
 43. Results A/B view — your model's score vs. LLM's score side by side
 
