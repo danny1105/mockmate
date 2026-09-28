@@ -1,5 +1,5 @@
 """Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21 + Epic 5 / Story 28
-+ Epic 6a / Story 32 + Epic 8 / Story 44: Results tab rendering tests.
++ Epic 6a / Story 32 + Epic 8 / Story 44a/44b: Results tab rendering tests.
 
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
@@ -9,7 +9,9 @@ voice metrics and the full voice + body Presence score. Story 32 adds the
 per-answer rolled-up delivery line and the session-wide delivery headline.
 Story 44 adds the three Epic 7 content competencies — each rendering its own
 SCORED / NOT_APPLICABLE / PENDING state — plus the persona narrative and the
-real ``full_score`` with its band recommendation.
+real ``full_score`` with its band recommendation. Story 44b adds the session
+headline: the session full score and band, and a pending suffix conditional on
+whether any answer is still open.
 """
 
 from datetime import datetime
@@ -676,6 +678,55 @@ class TestContentAndPersonaRendering:
         # A full score plus a missing review must not read as a finished debrief.
         assert "**Hiring manager review:** \n" not in md
 
+    def test_full_coverage_omits_the_coverage_note(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=4),
+            structure=CompetencyScore(score=4),
+            ownership=CompetencyScore(score=4),
+            overall=OverallScore(
+                delivery_score=3.5, full_score=4.0, full_coverage=1.0, recommendation="Strong hire"
+            ),
+            session_overall=OverallScore(
+                delivery_score=3.5, full_score=4.0, full_coverage=1.0, recommendation="Strong hire"
+            ),
+        )
+        md = results_markdown(s, bank())
+        assert "**Overall:** 4.0/4 — Strong hire" in md
+        assert "**Full score:** 4.0/4 — Strong hire" in md
+        assert "of the rubric" not in md
+        assert "content scoring pending" not in md
+
+    def test_session_headline_drops_pending_once_content_is_scored(self):
+        scored = OverallScore(
+            delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+        )
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=3),
+            structure=CompetencyScore(score=3),
+            ownership=CompetencyScore(score=3),
+            overall=scored,
+            session_overall=scored,
+        )
+        assert "content scoring pending" not in results_markdown(s, bank())
+
+    def test_session_headline_keeps_pending_while_any_answer_is_pending(self):
+        scored = OverallScore(
+            delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+        )
+        md = results_markdown(
+            self.content_session(
+                technical_depth=CompetencyScore(score=3),
+                structure=CompetencyScore(score=3),
+                ownership=CompetencyScore(note="LLM required"),
+                overall=scored,
+                session_overall=scored,
+            ),
+            bank(),
+        )
+        # Session rolled up over resolved answers, but one answer is still open.
+        assert "**Full score:** 3.0/4 — Yes" in md
+        assert "**Delivery:** 3.5/4 (content scoring pending)" in md
+
     def test_mixed_session_keeps_each_answer_its_own_state(self):
         """The honesty this story exists for: one answer scored, one still open."""
         scored = AnswerResult(
@@ -718,6 +769,7 @@ class TestContentAndPersonaRendering:
         assert "**Overall:** 3.0/4 — Yes" in md
         assert "**Overall (delivery):** 2.0/4 (content scoring pending)" in md
         assert "**Delivery:** 2.8/4 (content scoring pending)" in md
+        assert "**Full score:**" not in md
         # The rubric contract's literal placeholder never reaches the user.
         assert "delivery-only" not in md
 
