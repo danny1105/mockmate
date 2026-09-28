@@ -25,6 +25,11 @@ include = ["mockmate*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    # Opt in to the real Epic 7 backend. The suite is offline by default (ISSUE-7),
+    # so a test must ask for a live Ollama explicitly; it does not skip the patch.
+    "real_llm: talks to a real Ollama instance (needs one running locally)",
+]
 
 [tool.ruff]
 line-length = 100
