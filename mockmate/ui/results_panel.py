@@ -32,8 +32,9 @@ module still makes no LLM call and computes no score. The point of rendering
 ``CompetencyStatus`` explicitly is that ``score=None`` means two opposite things,
 and a panel that collapsed them would hide whether a re-run could still change a
 verdict. For the same reason the "content scoring pending" suffix is conditional
-on the answer's own content state: left fixed it would claim the content half is
-pending directly above a verdict that says otherwise.
+on the answer's own content state (and, for the session headline, on whether any
+answer is still open): left fixed it would claim the content half is pending
+directly above a verdict that says otherwise.
 
 Formatting and view logic stay pure (``Session`` in, plain strings out) so the
 empty / in-progress / running / complete branches and the ``converted``
@@ -221,14 +222,17 @@ def results_markdown(session: Session | None, bank: QuestionBank | None = None) 
     """The Results body for ``session``: summary + analysis when completed, else empty.
 
     Story 32 adds the session-wide delivery mean to the summary block when it is
-    scored (top line, before the per-answer breakdowns). It is omitted entirely
-    while analysis is pending or nothing is scored — never a premature or fake
-    number.
+    scored (top line, before the per-answer breakdowns); Story 44b adds the
+    session-wide full score and band above it. Either is omitted while nothing is
+    scored — never a premature or fake number.
     """
     if session is None or session.status is not SessionStatus.COMPLETED:
         return EMPTY_RESULTS
     parts = [summary_markdown(summarize(session))]
-    headline = session_delivery_markdown(session.overall)
+    headline = session_score_markdown(
+        session.overall,
+        content_pending=any(_content_pending(result) for result in session.results),
+    )
     if headline:
         parts.append(headline)
     analysis = analysis_markdown(session, bank)
@@ -303,16 +307,36 @@ def _question_prompt(bank: QuestionBank | None, question_id: str) -> str:
         return question_id
 
 
-def session_delivery_markdown(overall: OverallScore | None) -> str:
-    """The session's top-line delivery number, or ``""`` when nothing is scored.
+def session_score_markdown(overall: OverallScore | None, *, content_pending: bool) -> str:
+    """The session's top-line numbers, or ``""`` when nothing is scored.
 
-    Display wording only — the underlying model keeps the rubric contract's
-    ``recommendation`` string, but users never see "delivery-only"; they see
-    "Delivery: X/4 (content scoring pending)".
+    Story 44b gives the session a full score above the delivery mean, since the
+    content half is scored now, and makes this headline's pending suffix
+    conditional for the same reason 44a did for the per-answer line: left fixed
+    it would tell the reader the content half is pending while the per-answer
+    verdicts directly below say otherwise. A session-level ``full_score`` is
+    emitted only over the answers that are final, so a session mid-way through
+    analysis can legitimately show both lines.
+
+    Display wording only — the model's ``recommendation`` keeps the rubric
+    contract's literal ``delivery-only``, which users never see because a
+    recommendation is emitted only once a full score exists.
     """
-    if overall is None or overall.delivery_score is None:
+    if overall is None:
         return ""
-    return f"- **Delivery:** {_fmt_float(overall.delivery_score, 1)}/4 (content scoring pending)"
+    lines: list[str] = []
+    if overall.full_score is not None:
+        line = f"- **Full score:** {_fmt_float(overall.full_score, 1)}/4 — {overall.recommendation}"
+        coverage = _coverage_note(overall.full_coverage)
+        if coverage:
+            line += f" ({coverage})"
+        lines.append(line)
+    if overall.delivery_score is not None:
+        lines.append(
+            f"- **Delivery:** {_fmt_float(overall.delivery_score, 1)}/4"
+            f"{PENDING_SUFFIX if content_pending else ''}"
+        )
+    return "\n".join(lines)
 
 
 def _overall_line(overall: OverallScore, *, content_pending: bool) -> str:
