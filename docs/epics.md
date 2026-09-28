@@ -113,6 +113,7 @@ upgrade + validation layer, not a dependency.
 
 ## Epic 8 — Reporting & Progress
 44. Full report view — per-question breakdown, clips, metrics, narrative
+    _Split: 44a per-answer content competencies + persona narrative + honest per-answer full score; 44b session headline (full score, band, conditional pending suffix)._
 45. Interview history list
 46. Progress trends across sessions
 47. Export report (PDF)

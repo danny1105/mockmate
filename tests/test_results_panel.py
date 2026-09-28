@@ -1,5 +1,5 @@
 """Epic 2 / Story 10 + Epic 3 / Story 14b + Epic 4 / Story 21 + Epic 5 / Story 28
-+ Epic 6a / Story 32: Results tab rendering tests.
++ Epic 6a / Story 32 + Epic 8 / Story 44: Results tab rendering tests.
 
 ``results_markdown`` and the playback views are pure, so empty vs. in-progress
 vs. completed, converted vs. fallback, and index handling are all tested
@@ -7,6 +7,9 @@ without a Blocks context; one build test covers the panel component wiring.
 Story 28 adds the body-metrics line (eye contact, posture, gesture) next to the
 voice metrics and the full voice + body Presence score. Story 32 adds the
 per-answer rolled-up delivery line and the session-wide delivery headline.
+Story 44 adds the three Epic 7 content competencies — each rendering its own
+SCORED / NOT_APPLICABLE / PENDING state — plus the persona narrative and the
+real ``full_score`` with its band recommendation.
 """
 
 from datetime import datetime
@@ -22,6 +25,7 @@ from mockmate.models import (
     BodyMetrics,
     CompetencyScore,
     CompetencyScores,
+    CompetencyStatus,
     EyeContactMetrics,
     GestureMetrics,
     OverallScore,
@@ -316,7 +320,7 @@ class TestAnalysisRendering:
 
     def test_rolled_up_overall_and_pending_content(self):
         md = results_markdown(self.analyzed_session(), bank())
-        assert "Pending LLM (Epic 7):** Technical Depth" in md
+        assert "**Technical Depth:** _LLM required_" in md
         assert "**Overall (delivery):** 4.0/4 (content scoring pending)" in md
         assert "not rolled up yet" not in md
         assert "delivery-only" not in md
@@ -514,6 +518,208 @@ class TestBodyMetricsRendering:
     def test_body_none_on_unconverted_segment_is_na(self):
         line = _body_metrics_line(self.meta_with_body(None, converted=False))
         assert line == "body analysis n/a (segment not normalized)"
+
+
+class TestContentAndPersonaRendering:
+    """Epic 8 / Story 44: the content half and the persona, read off ``AnswerResult``.
+
+    The point of the story is that ``score=None`` covers two opposite situations,
+    so each state is pinned here separately. A panel that rendered a single
+    "not scored" line for all three would still pass a smoke test while quietly
+    claiming a settled question was awaiting a re-run, and vice versa — which is
+    the self-contradicting-verdict failure the rubric forbids.
+    """
+
+    @staticmethod
+    def content_session(
+        *,
+        technical_depth: CompetencyScore,
+        structure: CompetencyScore,
+        ownership: CompetencyScore,
+        overall: OverallScore,
+        narrative: str | None = None,
+        session_overall: OverallScore | None = None,
+    ) -> Session:
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            competencies=CompetencyScores(
+                presence=CompetencyScore(score=4, evidence=["voice + body"]),
+                communication=CompetencyScore(score=3, evidence=["WPM 150.0"]),
+                technical_depth=technical_depth,
+                structure=structure,
+                ownership=ownership,
+            ),
+            overall=overall,
+            narrative=narrative,
+        )
+        return session(
+            SessionStatus.COMPLETED,
+            answers=answers(("q_001", 0.0, 90.0)),
+            results=[result],
+            overall=session_overall if session_overall is not None else overall,
+        )
+
+    def test_scored_content_shows_score_band_and_evidence(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=3, evidence=["covered token bucket and burst"]),
+            structure=CompetencyScore(score=2, evidence=["no explicit STAR opening"]),
+            ownership=CompetencyScore(score=4, evidence=["owned the rollout"]),
+            overall=OverallScore(
+                delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+            ),
+        )
+        md = results_markdown(s, bank())
+        assert "**Technical Depth:** 3 — Yes" in md
+        assert "covered token bucket and burst" in md
+        assert "**Structure:** 2 — No / mixed" in md
+        assert "no explicit STAR opening" in md
+        assert "**Ownership:** 4 — Strong yes" in md
+        assert "owned the rollout" in md
+
+    def test_not_applicable_says_not_applicable_and_never_invents_a_number(self):
+        note = (
+            "Technical Depth: not applicable — behavioral question has no reference "
+            "points to cover; graded on structure/ownership instead"
+        )
+        s = self.content_session(
+            technical_depth=CompetencyScore(status=CompetencyStatus.NOT_APPLICABLE, note=note),
+            structure=CompetencyScore(score=3, evidence=["situation, task, action, result"]),
+            ownership=CompetencyScore(score=3, evidence=["named the decision I made"]),
+            overall=OverallScore(
+                delivery_score=3.5,
+                full_score=3.0,
+                full_coverage=0.7,
+                recommendation="Yes",
+            ),
+        )
+        md = results_markdown(s, bank())
+        assert (
+            "**Technical Depth:** not applicable — behavioral question has no reference points"
+            in md
+        )
+        # The note restates the label and the verdict; neither may print twice.
+        assert "not applicable — not applicable" not in md
+        assert "Technical Depth: not applicable" not in md
+        # A settled N/A must never be dressed up as a score.
+        assert "**Technical Depth:** 0" not in md
+        assert "**Technical Depth:** _" not in md
+
+    def test_pending_never_renders_as_a_zero_or_a_claim_of_permanence(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(note="LLM required"),
+            structure=CompetencyScore(note="LLM required"),
+            ownership=CompetencyScore(note="LLM required"),
+            overall=OverallScore(delivery_score=3.5),
+        )
+        md = results_markdown(s, bank())
+        for label in ("Technical Depth", "Structure", "Ownership"):
+            assert f"**{label}:** _LLM required_" in md
+            assert f"**{label}:** 0 —" not in md
+            assert f"**{label}:** not applicable" not in md
+        assert "**Overall (delivery):** 3.5/4 (content scoring pending)" in md
+
+    def test_full_score_with_recommendation_and_partial_coverage(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(status=CompetencyStatus.NOT_APPLICABLE, note="n/a"),
+            structure=CompetencyScore(score=3),
+            ownership=CompetencyScore(score=3),
+            overall=OverallScore(
+                delivery_score=3.5,
+                full_score=3.0,
+                full_coverage=0.7,
+                recommendation="Yes",
+            ),
+        )
+        md = results_markdown(s, bank())
+        assert "**Overall:** 3.0/4 — Yes (over 70% of the rubric)" in md
+        # A real verdict must not sit next to a pending claim of its own.
+        assert "**Overall (delivery):** 3.5/4" not in md
+
+    def test_delivery_only_line_survives_when_full_score_is_withheld(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=4),
+            structure=CompetencyScore(note="LLM required"),
+            ownership=CompetencyScore(score=4),
+            overall=OverallScore(delivery_score=3.5),
+        )
+        md = results_markdown(s, bank())
+        assert "**Overall (delivery):** 3.5/4 (content scoring pending)" in md
+        assert "**Overall:**" not in md
+        assert "delivery-only" not in md
+
+    def test_narrative_renders_when_present(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=3),
+            structure=CompetencyScore(score=3),
+            ownership=CompetencyScore(score=3),
+            overall=OverallScore(
+                delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+            ),
+            narrative="You opened with a clear trade-off, then lost the thread in the middle.",
+        )
+        md = results_markdown(s, bank())
+        assert "**Hiring manager review:** You opened with a clear trade-off" in md
+
+    def test_missing_narrative_says_pending_not_nothing(self):
+        s = self.content_session(
+            technical_depth=CompetencyScore(score=3),
+            structure=CompetencyScore(score=3),
+            ownership=CompetencyScore(score=3),
+            overall=OverallScore(
+                delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+            ),
+            narrative=None,
+        )
+        md = results_markdown(s, bank())
+        assert "**Hiring manager review:** _review pending" in md
+        # A full score plus a missing review must not read as a finished debrief.
+        assert "**Hiring manager review:** \n" not in md
+
+    def test_mixed_session_keeps_each_answer_its_own_state(self):
+        """The honesty this story exists for: one answer scored, one still open."""
+        scored = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            competencies=CompetencyScores(
+                presence=CompetencyScore(score=4),
+                communication=CompetencyScore(score=3),
+                technical_depth=CompetencyScore(score=3, evidence=["covered the burst case"]),
+                structure=CompetencyScore(score=3),
+                ownership=CompetencyScore(score=3),
+            ),
+            overall=OverallScore(
+                delivery_score=3.5, full_score=3.0, full_coverage=1.0, recommendation="Yes"
+            ),
+            narrative="Solid answer; the rollout risk was yours to own and it was.",
+        )
+        pending = AnswerResult(
+            answer_id="a_002",
+            question_id="q_002",
+            competencies=CompetencyScores(
+                presence=CompetencyScore(score=2),
+                communication=CompetencyScore(score=2),
+                technical_depth=CompetencyScore(note="LLM required"),
+                structure=CompetencyScore(note="LLM required"),
+                ownership=CompetencyScore(note="LLM required"),
+            ),
+            overall=OverallScore(delivery_score=2.0),
+            narrative=None,
+        )
+        s = session(
+            SessionStatus.COMPLETED,
+            answers=answers(("q_001", 0.0, 90.0), ("q_002", 90.0, 180.0)),
+            results=[scored, pending],
+            overall=OverallScore(delivery_score=2.75, recommendation="delivery-only"),
+        )
+        md = results_markdown(s, bank())
+        assert "**Technical Depth:** 3 — Yes" in md
+        assert "covered the burst case" in md
+        assert "**Overall:** 3.0/4 — Yes" in md
+        assert "**Overall (delivery):** 2.0/4 (content scoring pending)" in md
+        assert "**Delivery:** 2.8/4 (content scoring pending)" in md
+        # The rubric contract's literal placeholder never reaches the user.
+        assert "delivery-only" not in md
 
 
 class TestResultsPanelBuild:
