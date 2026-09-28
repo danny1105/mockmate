@@ -9,13 +9,12 @@ Story 21 adds the honest delivery-only picture from ``docs/rubric.md``. Once
 "Delivery analysis" section — per answered question: the transcript, the voice
 + body metrics (WPM, fillers, pauses, energy · eye contact, posture, gesture),
 Communication (fully scored) and Presence (full — voice + body) with their
-evidence, and the three content competencies marked **pending LLM (Epic 7)**.
-Story 32 lands the overall: each answer shows its rolled-up delivery score, and
-the Session summary's top line shows the session-wide delivery mean ("Delivery:
-X/4 (content scoring pending)"). While Whisper still runs, the section says so;
-the poll ``gr.Timer`` created here and wired in ``ui/tabs.py`` repaints it until
-``session.results`` fills. The timer is only *active* while analysis is pending,
-so a settled Results tab stops polling.
+evidence. Story 32 lands the overall: each answer shows its rolled-up delivery
+score, and the Session summary's top line shows the session-wide delivery mean.
+While Whisper still runs, the section says so; the poll ``gr.Timer`` created here
+and wired in ``ui/tabs.py`` repaints it until ``session.results`` fills. The
+timer is only *active* while analysis is pending, so a settled Results tab stops
+polling.
 
 Story 28 surfaces Epic 5's body signals beside the voice metrics: unmeasured
 signals show as "not measurable this answer" (never a zero), and the Presence
@@ -23,6 +22,18 @@ score is the voice + body score Story 27 produces. ``% frames upright`` in the
 posture display is derived from ``PostureMetrics.spine_angles_deg`` against the
 rubric's ``posture_angle_ok`` (loaded via ``get_rubric()``) — display-only, no
 stored value changes.
+
+Story 44 adds the Epic 7 content half: Technical Depth, Structure and Ownership
+each render in their own state — a score with its evidence, a settled "not
+applicable" (depth on a behavioral question), or a "pending" that is never shown
+as a zero — followed by the persona's narrative and the real ``full_score`` with
+its band recommendation. All five states are read off ``AnswerResult``; this
+module still makes no LLM call and computes no score. The point of rendering
+``CompetencyStatus`` explicitly is that ``score=None`` means two opposite things,
+and a panel that collapsed them would hide whether a re-run could still change a
+verdict. For the same reason the "content scoring pending" suffix is conditional
+on the answer's own content state: left fixed it would claim the content half is
+pending directly above a verdict that says otherwise.
 
 Formatting and view logic stay pure (``Session`` in, plain strings out) so the
 empty / in-progress / running / complete branches and the ``converted``
@@ -42,6 +53,7 @@ from mockmate.models import (
     AnswerMeta,
     AnswerResult,
     CompetencyScore,
+    CompetencyStatus,
     EyeContactMetrics,
     GestureMetrics,
     OverallScore,
@@ -65,9 +77,15 @@ ANALYSIS_RUNNING = (
 )
 #: Rubric 1–4 band labels (docs/rubric.md prose) — display copy, not thresholds.
 SCORE_LABELS: dict[int, str] = {1: "Strong no", 2: "No / mixed", 3: "Yes", 4: "Strong yes"}
-PENDING_LLM_LINE = (
-    "- **Pending LLM (Epic 7):** Technical Depth · Structure · Ownership — "
-    "content scoring arrives with the LLM layer."
+PENDING_SUFFIX = " (content scoring pending)"
+NOT_APPLICABLE_PREFIX = "not applicable — "
+NARRATIVE_PENDING = "_review pending — the LLM was unavailable for this answer._"
+#: The three Epic 7 content competencies, in rubric weight order, with the
+#: ``CompetencyScores`` attribute each is stored under.
+CONTENT_COMPETENCIES: tuple[tuple[str, str], ...] = (
+    ("Technical Depth", "technical_depth"),
+    ("Structure", "structure"),
+    ("Ownership", "ownership"),
 )
 #: Seconds between Results-tab repaints while analysis runs (shell wires it).
 POLL_SECONDS = 2
@@ -150,13 +168,15 @@ def answer_analysis_markdown(
     *,
     bank: QuestionBank | None = None,
 ) -> str:
-    """One answered question: scores + evidence, honest pending slots, metrics, transcript.
+    """One answered question: all five competencies, the rollup, the review, metrics.
 
-    Delivery-only picture per ``docs/rubric.md``: Communication and Presence are
-    scored (Presence is the full voice + body score with combined evidence), the
-    content competencies are one explicit pending-LLM line, and the Story 32
-    rollup shows this answer's honest delivery score (or "not scored this
-    answer"). Voice and body metrics sit between the scores and the transcript.
+    Delivery first (Communication and Presence), then the three Epic 7 content
+    competencies in rubric weight order, then the rollup and the persona's
+    narrative. Each competency renders its own honest state per
+    ``docs/rubric.md`` — a score, a settled "not applicable", or a "pending"
+    that is never dressed up as a zero — and the rollup shows the real full score
+    and band whenever one exists, falling back to the delivery-only line when a
+    PENDING competency withholds it.
     """
     question = _question_prompt(bank, meta.question_id)
     return "\n".join(
@@ -164,8 +184,9 @@ def answer_analysis_markdown(
             f"### {index}. {question}",
             _competency_line("Communication Clarity", result.competencies.communication),
             _competency_line("Presence / Confidence", result.competencies.presence),
-            PENDING_LLM_LINE,
-            _overall_line(result.overall),
+            *_content_competency_lines(result),
+            _overall_line(result.overall, content_pending=_content_pending(result)),
+            _narrative_line(result),
             f"- **Voice metrics:** {_metrics_line(meta)}",
             f"- **Body metrics:** {_body_metrics_line(meta)}",
             _transcript_block(meta),
@@ -294,26 +315,106 @@ def session_delivery_markdown(overall: OverallScore | None) -> str:
     return f"- **Delivery:** {_fmt_float(overall.delivery_score, 1)}/4 (content scoring pending)"
 
 
-def _overall_line(overall: OverallScore) -> str:
-    """One answer's Story 32 rollup line — human wording, honest when unscored."""
+def _overall_line(overall: OverallScore, *, content_pending: bool) -> str:
+    """One answer's rollup line — the real full score when earned, else delivery.
+
+    ``aggregate.overall_score`` emits a ``recommendation`` only once every
+    competency is final, so showing it alongside ``full_score`` can never report a
+    verdict nobody earned. Partial coverage is stated rather than smoothed over:
+    a behavioral answer legitimately scores over 0.70 of the rubric, and the panel
+    should say so instead of implying a whole-rubric mean.
+    """
+    if overall.full_score is not None:
+        line = f"- **Overall:** {_fmt_float(overall.full_score, 1)}/4 — {overall.recommendation}"
+        coverage = _coverage_note(overall.full_coverage)
+        return f"{line} ({coverage})" if coverage else line
+    suffix = PENDING_SUFFIX if content_pending else ""
     if overall.delivery_score is not None:
-        return (
-            f"- **Overall (delivery):** {_fmt_float(overall.delivery_score, 1)}/4 "
-            f"(content scoring pending)"
-        )
-    return "- **Overall (delivery):** not scored this answer (content scoring pending)"
+        return f"- **Overall (delivery):** {_fmt_float(overall.delivery_score, 1)}/4{suffix}"
+    return f"- **Overall (delivery):** not scored this answer{suffix}"
+
+
+def _coverage_note(full_coverage: float | None) -> str:
+    """``over 70% of the rubric`` when a full score spans less than all of it.
+
+    A behavioral answer drops Technical Depth as NOT_APPLICABLE, so its
+    ``full_coverage`` is 0.70 and the mean is real but partial. Silence there
+    would read as a whole-rubric verdict; whole-number percent via
+    :func:`_fmt_float` (ISSUE-1), never the raw 0.7.
+    """
+    if full_coverage is None or full_coverage >= 1.0:
+        return ""
+    return f"over {_fmt_float(full_coverage * 100, 0)}% of the rubric"
+
+
+def _content_competency_lines(result: AnswerResult) -> list[str]:
+    """The three Epic 7 content competencies, each in its own honest state."""
+    return [
+        _competency_line(label, getattr(result.competencies, key))
+        for label, key in CONTENT_COMPETENCIES
+    ]
+
+
+def _content_pending(result: AnswerResult) -> bool:
+    """True while any content competency is still an open question.
+
+    NOT_APPLICABLE does **not** count: that state is settled, so the rollup is
+    already final over the rest of the rubric and calling it "pending" would be
+    the same collapse of two opposite meanings Story 41b's enum exists to prevent.
+    """
+    return any(
+        getattr(result.competencies, key).status is CompetencyStatus.PENDING
+        for _, key in CONTENT_COMPETENCIES
+    )
+
+
+def _narrative_line(result: AnswerResult) -> str:
+    """The persona's debrief, or an honest line saying it isn't there.
+
+    A missing narrative says *pending* rather than nothing at all: the reader can
+    tell an absent review from a review that was never attempted.
+    """
+    narrative = (result.narrative or "").strip()
+    if not narrative:
+        return f"- **Hiring manager review:** {NARRATIVE_PENDING}"
+    return f"- **Hiring manager review:** {narrative}"
 
 
 def _competency_line(label: str, competency: CompetencyScore) -> str:
-    """One bullet for a competency: score + rubric label, its evidence, its note."""
+    """One bullet for a competency: its score, or *why* it has none.
+
+    The three states are rendered distinctly because they mean opposite things and
+    a reader must not have to guess which: a score with its evidence, a settled
+    "not applicable", or a "pending" a re-run may still answer. Collapsing the
+    last two into one "not scored" is exactly what :class:`CompetencyStatus` was
+    introduced to stop.
+    """
     head = f"- **{label}:**"
+    if competency.status is CompetencyStatus.NOT_APPLICABLE:
+        return f"{head}{_not_applicable_reason(label, competency.note)}"
     if competency.score is None:
-        return f"{head} _{competency.note or 'not scored'}_"
+        return f"{head} _{competency.note or 'pending'}_"
     scored = f"{competency.score} — {SCORE_LABELS[competency.score]}"
     if competency.note:
         scored += f" _({competency.note})_"
     evidence = "".join(f"\n  - {line}" for line in competency.evidence)
     return f"{head} {scored}{evidence}"
+
+
+def _not_applicable_reason(label: str, note: str | None) -> str:
+    """`` not applicable — <why>``, dropping the note's redundant restatement.
+
+    ``llm/depth.py`` states its reason as "<label>: not applicable — <explanation>".
+    The bullet already names the competency and already says "not applicable", so
+    both are dropped rather than printed twice — naively trimming only the label
+    renders "not applicable — not applicable — …".
+    """
+    if not note:
+        return " not applicable"
+    reason = note.removeprefix(f"{label}: ")
+    if reason.startswith(NOT_APPLICABLE_PREFIX):
+        return f" {reason}"
+    return f" {NOT_APPLICABLE_PREFIX}{reason}"
 
 
 def _metrics_line(meta: AnswerMeta) -> str:
