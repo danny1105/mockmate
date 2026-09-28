@@ -114,6 +114,8 @@ class Rubric(BaseModel):
     ownership_bands: dict[int, str] = Field(default_factory=dict)
     technical_depth_signal: str | None = None
     technical_depth_bands: dict[int, str] = Field(default_factory=dict)
+    communication_signal: str | None = None
+    communication_bands: dict[int, str] = Field(default_factory=dict)
 
     # Weighted-score → recommendation bands (Epic 7 / Story 41). Story 41b looks
     # a ``full_score`` up here to fill ``recommendation``; an incomplete score
@@ -144,6 +146,8 @@ _KNOB_FIELDS = frozenset(Rubric.model_fields) - {
     "ownership_bands",
     "technical_depth_signal",
     "technical_depth_bands",
+    "communication_signal",
+    "communication_bands",
     "overall_bands",
     "persona_voice",
     "persona_rules",
@@ -177,6 +181,7 @@ def load_rubric(path: str | Path | None = None) -> Rubric:
     structure_signal, structure_bands = _section_bands(text, "Structure / Problem-Solving")
     ownership_signal, ownership_bands = _section_bands(text, "Ownership / Seniority")
     depth_signal, depth_bands = _section_bands(text, "Technical Depth")
+    communication_signal, communication_bands = _section_bands(text, "Communication Clarity")
     persona_voice, persona_rules = _section_persona(text)
     return Rubric(
         **{**knobs, "weights": weights},
@@ -186,6 +191,8 @@ def load_rubric(path: str | Path | None = None) -> Rubric:
         ownership_bands=ownership_bands,
         technical_depth_signal=depth_signal,
         technical_depth_bands=depth_bands,
+        communication_signal=communication_signal,
+        communication_bands=communication_bands,
         overall_bands=_parse_overall_bands(text),
         persona_voice=persona_voice,
         persona_rules=persona_rules,

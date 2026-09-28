@@ -143,6 +143,18 @@ class TestLoadRubric:
         assert r.technical_depth_signal is not None
         assert "specificity of technical claims" in r.technical_depth_signal
 
+    def test_loads_communication_bands_and_signals(self):
+        r = load_rubric(RUBRIC)
+
+        assert r.communication_bands == {
+            1: "WPM <90 or >190; >12 fillers/min; frequent silences >4s; rambling",
+            2: "WPM 90–110 or 170–190; 6–12 fillers/min; occasional long silences",
+            3: "WPM 110–170; 3–6 fillers/min; pauses purposeful, not stalling",
+            4: "WPM 120–160; <3 fillers/min; crisp, well-paced, easy to follow",
+        }
+        assert r.communication_signal is not None
+        assert "WPM, filler rate" in r.communication_signal
+
     def test_missing_band_section_is_empty_not_fatal(self, tmp_path: Path):
         path = write_rubric(tmp_path, "- `wpm_ideal = (120, 160)`\n")
 
@@ -151,6 +163,7 @@ class TestLoadRubric:
         assert r.structure_bands == {}
         assert r.ownership_bands == {}
         assert r.technical_depth_bands == {}
+        assert r.communication_bands == {}
 
 
 # Story 41a: the weighted-score band list and the persona voice/rules. The

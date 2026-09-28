@@ -15,6 +15,8 @@ from mockmate.models import (
     AnswerMeta,
     AnswerResult,
     BodyMetrics,
+    CheckerReport,
+    CompetencyCheck,
     CompetencyScore,
     CompetencyScores,
     CompetencyStatus,
@@ -302,6 +304,67 @@ class TestAnswerResult:
 
         assert depth["score"] is None
         assert depth["status"] == "not_applicable"
+
+
+class TestCheckerModels:
+    """Epic 7 / Story 42: the calibration record — its shape and its round-trip."""
+
+    @staticmethod
+    def make_check() -> CompetencyCheck:
+        return CompetencyCheck(
+            competency="structure",
+            label="Structure / Problem-Solving",
+            authoritative_score=2,
+            checker_score=4,
+            diff=2,
+            agree=False,
+            checker_evidence=["canned: names a decision they drove"],
+            note="Structure / Problem-Solving: LLM reads 4 vs pipeline 2 (Δ+2)",
+        )
+
+    def test_a_disagreeing_check_serializes_both_verdicts_and_the_diff(self):
+        assert self.make_check().to_dict() == {
+            "competency": "structure",
+            "label": "Structure / Problem-Solving",
+            "authoritative_score": 2,
+            "checker_score": 4,
+            "diff": 2,
+            "agree": False,
+            "checker_evidence": ["canned: names a decision they drove"],
+            "note": "Structure / Problem-Solving: LLM reads 4 vs pipeline 2 (Δ+2)",
+        }
+
+    def test_an_agreeing_check_serializes_agree_true_and_no_note(self):
+        check = CompetencyCheck(
+            competency="ownership",
+            label="Ownership / Seniority",
+            authoritative_score=3,
+            checker_score=3,
+            diff=0,
+            agree=True,
+        )
+
+        data = check.to_dict()
+        assert data["agree"] is True
+        assert data["note"] is None
+
+    def test_check_and_report_roundtrip_through_dict(self):
+        check = self.make_check()
+        report = CheckerReport(checks=[check])
+
+        assert CompetencyCheck.from_dict(check.to_dict()) == check
+        assert CheckerReport.from_dict(report.to_dict()) == report
+
+    def test_answer_result_carries_the_report_beside_the_scores(self):
+        result = TestAnswerResult().make_result().model_copy(
+            update={"checker": CheckerReport(checks=[self.make_check()])}
+        )
+
+        restored = AnswerResult.from_dict(result.to_dict())
+
+        assert restored.checker is not None
+        assert restored.checker.checks[0].authoritative_score == 2
+        assert restored.competencies.communication.score == 3
 
 
 class TestCompetencyStatus:
