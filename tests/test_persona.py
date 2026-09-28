@@ -1,17 +1,25 @@
 """Epic 7 / Story 41c: tests for the persona review.
 
-A fake client records the prompt and returns canned text, so the three things
+A fake client records the prompt and returns canned text, so the five things
 worth pinning are each testable on their own:
 
 * **the constraints reach the model verbatim** — the rubric's voice and all six
   rules, not a paraphrase. A faithfulness rule that is reworded in a prompt is a
   weaker rule, and nothing else in the codebase would notice.
+* **the graded result is rendered in full** — all five competencies in all three
+  states, the evidence under each, and a rollup that says when its number spans
+  only part of the rubric.
+* **the envelope on the wire** — 512 tokens at the shared grading temperature.
 * **no score is ever requested** — the structural half of "must not re-score". A
   model given no vocabulary for a number cannot invent or revise one, which
   survives a prompt-engineering failure in a way an instruction does not.
 * **degradation is total and quiet** — a missing narrative is visibly missing,
   which is the whole point: an unconstrained narrative would look identical to a
   constrained one.
+
+The prompt-shape groups were cut from Story 41c for the line cap and landed with
+ISSUE-6; they read the *raw* user prompt, so a constraint cannot satisfy a test
+from the system prompt instead.
 
 Story 41d wires this into the pipeline; nothing here touches the pipeline, and
 ``review_answer`` is pure, so the wiring is free to be wrong about ordering
@@ -33,7 +41,7 @@ from mockmate.models import (
     CompetencyStatus,
     OverallScore,
 )
-from mockmate.scoring.rubric import get_rubric
+from mockmate.scoring.rubric import Rubric, get_rubric
 
 RUBRIC = get_rubric()
 
@@ -92,6 +100,19 @@ def prompt_for(result: AnswerResult | None = None, rubric=None, client=None) -> 
     return client.text
 
 
+def raw_prompt(result: AnswerResult | None = None, rubric=None, client=None) -> str:
+    """Just the user prompt of one review, as the client received it.
+
+    Separate from :func:`prompt_for` because a claim about *where* the rubric's
+    constraints sit is not the same claim as a claim about their wording: the
+    system prompt is its own string, and a rule that leaked into it would satisfy
+    a text-only assertion while no longer being part of the prompt under test.
+    """
+    client = client or FakeClient()
+    review_answer(result or scored_result(), TRANSCRIPT, rubric or RUBRIC, client)
+    return client.calls[0]["prompt"]
+
+
 def scored_result(overall: OverallScore | None = None) -> AnswerResult:
     """A fully-resolved answer, the case the persona normally sees."""
     return AnswerResult(
@@ -134,6 +155,30 @@ def behavioral_result() -> AnswerResult:
     )
 
 
+def with_competencies(**updates: CompetencyScore) -> AnswerResult:
+    """``scored_result()`` with named competencies replaced, the rest untouched."""
+    return scored_result().model_copy(
+        update={"competencies": scored_result().competencies.model_copy(update=updates)}
+    )
+
+
+#: Constraint text that appears nowhere in ``docs/rubric.md``, so a passing test
+#: can only mean the prompt echoed *these* strings. The punctuation is deliberate
+#: — curly quotes and an em dash, neither of which the loader produces today — so a
+#: builder that normalized or re-wrapped the text would mangle what it copies.
+SENTINEL_VOICE = "SENTINEL VOICE — a debrief in the “SENTINEL” register, no filler."
+SENTINEL_RULES = (
+    "SENTINEL RULE ONE: never invent a SENTINEL fact.",
+    "SENTINEL RULE TWO: never re-rank a SENTINEL score; cite its evidence line.",
+    "SENTINEL RULE THREE: say when a SENTINEL competency did not apply.",
+)
+
+
+def sentinel_rubric(voice: str | None = SENTINEL_VOICE, rules: tuple = SENTINEL_RULES) -> Rubric:
+    """The shipped rubric with its constraints swapped for the sentinels."""
+    return RUBRIC.model_copy(update={"persona_voice": voice, "persona_rules": list(rules)})
+
+
 TRANSCRIPT = "I would use a token bucket per API key, and return 429 with a Retry-After."
 
 class TestNoScoreIsRequested:
@@ -166,6 +211,190 @@ class TestNoScoreIsRequested:
 
         assert "scored 3" in text
         assert "Overall: 3.1 out of 4, rated Hire" in text
+
+class TestVerbatimConstraints:
+    """The rubric's constraints reach the model as the rubric wrote them.
+
+    ``docs/rubric.md`` is where the reviewer is told what it may not do, and
+    ``_persona_prompt`` interpolates those strings rather than restating them: a
+    paraphrase of a faithfulness constraint is a weaker constraint. The sentinel
+    cases pin the half a wording check cannot see — that the prompt is *wired* to
+    the rubric. A builder disconnected from it and falling back to a hardcoded copy
+    of the shipped six would pass "are the six shipped rules present", so the
+    one-rule sentinel is the test that catches it.
+    """
+
+    def test_the_voice_reaches_the_prompt_as_one_whole_line(self):
+        assert f"Voice: {RUBRIC.persona_voice}" in raw_prompt().splitlines()
+
+    @pytest.mark.parametrize(
+        "rule",
+        RUBRIC.persona_rules,
+        ids=[f"rule{index}" for index in range(1, len(RUBRIC.persona_rules) + 1)],
+    )
+    def test_every_rule_reaches_the_prompt_as_one_whole_bullet(self, rule):
+        """Line-exact on purpose: a re-wrapped, re-indented or re-worded rule is
+        no longer the rule the rubric wrote, and this is where that would show."""
+        assert f"- {rule}" in raw_prompt().splitlines()
+
+    def test_the_prompt_carries_exactly_the_rules_the_rubric_supplied(self):
+        """Counted, not just matched: a dropped rule is a silently weakened
+        constraint, and a duplicated block would double-weight another one."""
+        lines = raw_prompt().splitlines()
+
+        assert lines.count("Rules you must not break:") == 1
+        assert sum(line.startswith("- ") for line in lines) == len(RUBRIC.persona_rules)
+
+    def test_arbitrary_voice_and_rules_are_passed_through_untouched(self):
+        """Whatever the loader returned, word for word and once each — so the
+        prompt echoes this rubric rather than any string it happens to know."""
+        prompt = raw_prompt(rubric=sentinel_rubric())
+
+        assert prompt.count(SENTINEL_VOICE) == 1
+        for rule in SENTINEL_RULES:
+            assert prompt.count(rule) == 1
+
+    def test_a_short_rule_list_is_not_padded_from_a_hardcoded_copy(self):
+        """The tamper case, and the reason ISSUE-6 was worth an issue: one rule
+        in, one rule out, and not a single shipped rule in the prompt."""
+        prompt = raw_prompt(rubric=sentinel_rubric(rules=SENTINEL_RULES[:1]))
+
+        assert f"- {SENTINEL_RULES[0]}" in prompt.splitlines()
+        assert sum(line.startswith("- ") for line in prompt.splitlines()) == 1
+        for rule in RUBRIC.persona_rules:
+            assert rule not in prompt
+
+    def test_the_constraints_precede_the_material_they_govern(self):
+        """Rules placed after the scores read as commentary on them rather than as
+        limits on the answer, which is a different instruction to a 7B model. All
+        four anchors are content, not builder labels, so rewording a label does
+        not break a claim that is only about order."""
+        prompt = raw_prompt()
+
+        assert (
+            prompt.index(RUBRIC.persona_voice)
+            < prompt.index(RUBRIC.persona_rules[0])
+            < prompt.index("eye contact 41% (<60% target)")
+            < prompt.index(TRANSCRIPT)
+        )
+
+class TestGradedResultRendering:
+    """All five competencies, in all three states, as the reviewer reads them.
+
+    Rule 4 obliges the narrative to *say* when a competency did not apply or could
+    not be scored, so the absent ones have to be in the prompt — the model has
+    nothing to mention what it was never shown.
+    """
+
+    def test_all_five_are_named_even_when_only_one_scored(self):
+        result = scored_result().model_copy(
+            update={"competencies": CompetencyScores(presence=CompetencyScore(score=3))}
+        )
+        lines = raw_prompt(result).splitlines()
+
+        for label in (
+            "Presence / Confidence",
+            "Communication Clarity",
+            "Technical Depth",
+            "Structure / Problem-Solving",
+            "Ownership / Seniority",
+        ):
+            assert any(line.startswith(f"{label} — ") for line in lines)
+
+    def test_a_scored_competency_shows_its_number(self):
+        assert "Presence / Confidence — scored 3" in raw_prompt().splitlines()
+
+    def test_a_not_applicable_competency_reads_as_not_applicable(self):
+        assert "Technical Depth — not applicable" in raw_prompt(behavioral_result()).splitlines()
+
+    def test_a_pending_competency_reads_as_not_scored(self):
+        """Pending is an open question a re-run may still answer, so it must not
+        borrow the settled "not applicable" wording."""
+        result = with_competencies(ownership=CompetencyScore(note="LLM unavailable; pending"))
+
+        assert "Ownership / Seniority — not scored" in raw_prompt(result).splitlines()
+
+    def test_the_two_unscored_states_are_never_interchanged(self):
+        """Both states on one prompt, so neither wording can quietly stand in for
+        the other: a verdict that was never reached must not be implied."""
+        result = with_competencies(
+            technical_depth=CompetencyScore(status=CompetencyStatus.NOT_APPLICABLE),
+            ownership=CompetencyScore(),
+        )
+        lines = raw_prompt(result).splitlines()
+
+        assert "Technical Depth — not applicable" in lines
+        assert "Ownership / Seniority — not scored" in lines
+        assert "Technical Depth — not scored" not in lines
+        assert "Ownership / Seniority — not applicable" not in lines
+
+    def test_every_evidence_line_travels_with_its_competency(self):
+        """The narrative is grounded in these lines; one the model cannot see is a
+        claim it is asked to make without its source."""
+        result = scored_result()
+        lines = raw_prompt(result).splitlines()
+
+        evidence = [
+            item
+            for competency in result.competencies.model_dump().values()
+            for item in competency["evidence"]
+        ]
+        assert evidence, "the fixture must carry evidence for this to mean anything"
+        for item in evidence:
+            assert f"  {item}" in lines
+
+class TestOverallLine:
+    """The rollup, worded so a partial verdict cannot read as a whole one."""
+
+    def test_a_partial_coverage_overall_states_that_it_scored_a_subset(self):
+        """A behavioral answer's 0.70 coverage is a real score over four of the
+        five competencies. Without the subset clause it reads as a full-rubric
+        verdict, which is the one thing the coverage number exists to prevent."""
+        assert (
+            "Overall: 3.0 out of 4, rated Hire (scored over 70% of the rubric — "
+            "some competencies did not apply)" in raw_prompt(behavioral_result()).splitlines()
+        )
+
+    def test_a_full_coverage_overall_claims_no_subset(self):
+        lines = raw_prompt().splitlines()
+
+        assert "Overall: 3.1 out of 4, rated Hire" in lines
+        assert not [line for line in lines if "scored over" in line]
+        assert not [line for line in lines if "did not apply" in line]
+
+    def test_an_overall_that_never_rolled_up_reports_no_rating(self):
+        """A pending competency withholds the number entirely. ``delivery-only`` is
+        a UI default rather than a verdict, so it must not reach the model as one."""
+        result = scored_result().model_copy(update={"overall": OverallScore(delivery_score=3.0)})
+        lines = raw_prompt(result).splitlines()
+
+        assert "Overall: not fully scored yet, so no overall rating" in lines
+        assert not [line for line in lines if "out of 4" in line]
+        assert not [line for line in lines if "delivery-only" in line]
+
+class TestClientContract:
+    """The envelope the persona call actually puts on the wire."""
+
+    def test_the_call_widens_the_token_budget_and_keeps_the_shared_temperature(self):
+        """512 against the grader's 256 default — a paragraph, not a score — while
+        staying at the shared 0.1, because a narrative that must agree with scores
+        it was handed has more to lose from a varied retelling than a clipped one.
+        Comparing both is what makes this a contract rather than a preference."""
+        client = FakeClient()
+
+        review_answer(scored_result(), TRANSCRIPT, RUBRIC, client)
+
+        assert client.calls[0]["max_tokens"] == 512
+        assert client.calls[0]["temperature"] == 0.1
+
+    def test_the_review_is_a_single_completion(self):
+        """One answer, one debrief. A second call would be a second, unreviewed
+        attempt at the same narrative."""
+        client = FakeClient()
+
+        review_answer(scored_result(), TRANSCRIPT, RUBRIC, client)
+
+        assert len(client.calls) == 1
 
 class TestDegradation:
     def test_a_down_backend_yields_no_narrative(self):
