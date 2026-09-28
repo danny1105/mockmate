@@ -25,7 +25,7 @@ import re
 import pytest
 
 from mockmate.llm.client import LLMError
-from mockmate.llm.persona import review_answer
+from mockmate.llm.persona import review_answer, write_narrative
 from mockmate.models import (
     AnswerResult,
     CompetencyScore,
@@ -202,3 +202,71 @@ class TestDegradation:
         """Degradation covers the backend being down, not bugs in our own code."""
         with pytest.raises(TimeoutError):
             review_answer(scored_result(), TRANSCRIPT, RUBRIC, FakeClient(TimeoutError()))
+
+class TestWriteNarrative:
+    """The stage shape: what gets written, and what is deliberately left alone."""
+
+    def test_a_successful_review_is_written_to_a_copy(self):
+        result = scored_result()
+        client = FakeClient()
+
+        written = write_narrative(result, TRANSCRIPT, client=client, rubric=RUBRIC)
+
+        assert written.narrative == NARRATIVE
+        assert result.narrative is None, "the input must not be mutated"
+        assert written is not result
+
+    def test_a_degraded_review_leaves_the_very_same_object(self):
+        """Not a copy with ``None`` — the same object, so ``is`` identity tells a
+        caller that nothing was written and a re-run will retry."""
+        result = scored_result()
+        client = FakeClient(LLMError("down"))
+
+        assert write_narrative(result, TRANSCRIPT, client=client, rubric=RUBRIC) is result
+
+    def test_a_fail_closed_rubric_also_leaves_the_object_alone(self):
+        rubric = RUBRIC.model_copy(update={"persona_rules": []})
+        result = scored_result()
+
+        written = write_narrative(result, TRANSCRIPT, client=FakeClient(), rubric=rubric)
+
+        assert written is result
+        assert written.narrative is None
+
+    def test_a_rerun_keeps_an_existing_narrative_when_it_cannot_reach_the_model(self):
+        """A re-run must never trade a real review for a missing one — the answers
+        that already have a debrief keep it."""
+        result = scored_result().model_copy(update={"narrative": "the original debrief"})
+        client = FakeClient(LLMError("down"))
+
+        written = write_narrative(result, TRANSCRIPT, client=client, rubric=RUBRIC)
+
+        assert written.narrative == "the original debrief"
+
+    def test_a_rerun_refreshes_the_narrative_when_it_can(self):
+        result = scored_result().model_copy(update={"narrative": "the original debrief"})
+        client = FakeClient("a fresher debrief")
+
+        written = write_narrative(result, TRANSCRIPT, client=client, rubric=RUBRIC)
+
+        assert written.narrative == "a fresher debrief"
+
+    @pytest.mark.parametrize("transcript", ["", "   ", "\n\t "])
+    def test_a_blank_transcript_costs_no_llm_call(self, transcript):
+        """Nothing to narrate, so the backend is never asked."""
+        result = scored_result()
+        client = FakeClient()
+
+        assert write_narrative(result, transcript, client=client, rubric=RUBRIC) is result
+        assert client.calls == []
+
+    def test_the_scores_are_not_rewritten_by_the_narrative(self):
+        """The persona narrates the rollup; it must not touch it."""
+        result = scored_result()
+        client = FakeClient()
+
+        written = write_narrative(result, TRANSCRIPT, client=client, rubric=RUBRIC)
+
+        assert written.overall == result.overall
+        assert written.competencies == result.competencies
+        assert written.answer_id == result.answer_id

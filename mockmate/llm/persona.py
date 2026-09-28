@@ -12,17 +12,18 @@ the thresholds they govern instead of drifting in a string literal here. Same
 reasoning makes the gate fail closed: with no rules, an authoritative narrative
 would be written with nothing holding it back, so the honest answer is none.
 
-Scope is generation only. Writing the narrative onto an answer, and calling that
-from ``analyze_session``, are the next stories — the pipeline owns *when* to ask,
-this module owns *what* the answer is.
+Scope is the module's public surface: :func:`review_answer` generates, and
+:func:`write_narrative` is the stage shape 41d calls and 44 presents. The wrapper
+lives beside the generator because both halves of one contract belong together —
+this module owns how a narrative is produced and, equally, when one is declined.
 """
 
 from __future__ import annotations
 
-from mockmate.llm.client import LLMClient
+from mockmate.llm.client import LLMClient, get_client
 from mockmate.llm.grader import grade
 from mockmate.models import AnswerResult, CompetencyScore, CompetencyStatus
-from mockmate.scoring.rubric import Rubric
+from mockmate.scoring.rubric import Rubric, get_rubric
 
 #: Display names for the five competencies, matching the rubric's section titles.
 #: Needed because the persona must *name* the competency a sentence is about (rule
@@ -140,3 +141,31 @@ def _verdict(competency: CompetencyScore) -> str:
     if competency.status is CompetencyStatus.NOT_APPLICABLE:
         return "not applicable"
     return "not scored"
+
+
+def write_narrative(
+    result: AnswerResult,
+    transcript: str,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+) -> AnswerResult:
+    """Pipeline stage (Story 41c): one answer's narrative, or the answer untouched.
+
+    Pure — an updated :class:`AnswerResult` (``model_copy``) or *the same object*.
+    Returning the same object on every degradation is the half that matters: the
+    narrative is all this writes, so declining leaves the answer exactly as it was
+    and a re-run may retry. An answer that already carries a narrative therefore
+    **keeps it** when a later run cannot reach the model.
+
+    ``client=None`` / ``rubric=None`` fall back to the cached accessors, matching
+    how pipeline stages default their engines, so 41d need not thread them by hand.
+    """
+    if not transcript or not transcript.strip():
+        return result
+    narrative = review_answer(
+        result, transcript, rubric or get_rubric(), client or get_client()
+    )
+    if narrative is None:
+        return result
+    return result.model_copy(update={"narrative": narrative})
