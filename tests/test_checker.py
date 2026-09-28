@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import json
 
-from mockmate.llm.checker import check_answer
+import mockmate.llm.checker as checker_module
+from mockmate.llm.checker import _parse_response, check_answer, write_checkers
 from mockmate.llm.client import LLMError
 from mockmate.models import (
     AnswerResult,
+    CheckerReport,
+    CompetencyCheck,
     CompetencyScore,
     CompetencyScores,
     CompetencyStatus,
@@ -218,3 +221,129 @@ class TestDegradation:
         assert result.checker is None, "the checker must never attach its own field"
         assert result.model_dump() == before, "competencies/overall must be untouched"
         assert {c.competency: c for c in report.checks}["structure"].authoritative_score == 2
+
+    def test_nothing_checkable_yields_none_without_a_call(self):
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            competencies=CompetencyScores(),  # all five PENDING
+            overall=OverallScore(),
+        )
+        client = FakeClient(verdict(3))
+
+        report = check_answer(result, TRANSCRIPT, sample_rubric(), client)
+
+        assert report is None
+        assert client.prompts == []
+
+    def test_garbage_for_one_competency_omits_only_that_check(self):
+        client = FakeClient([verdict(4), verdict(4), "definitely not JSON", verdict(4)])
+
+        report = check_answer(scored_result(), TRANSCRIPT, sample_rubric(), client)
+
+        assert report is not None
+        assert keys(report) == ["communication", "technical_depth", "ownership"]
+
+    def test_an_out_of_range_score_omits_only_that_check(self):
+        client = FakeClient(
+            [verdict(4), verdict(4), json.dumps({"score": 7, "evidence": ["n/a"]}), verdict(4)]
+        )
+
+        report = check_answer(scored_result(), TRANSCRIPT, sample_rubric(), client)
+
+        assert report is not None
+        assert keys(report) == ["communication", "technical_depth", "ownership"]
+
+    def test_a_missing_band_table_omits_that_competency_without_a_call(self):
+        rubric = sample_rubric().model_copy(update={"communication_bands": {}})
+        client = FakeClient(verdict(3))
+
+        report = check_answer(scored_result(), TRANSCRIPT, rubric, client)
+
+        assert report is not None
+        assert keys(report) == ["technical_depth", "structure", "ownership"]
+        assert "COMM BAND" not in " ".join(client.prompts)
+
+
+class TestSharedEnvelope:
+    def test_uses_the_shared_grader_envelope(self):
+        client = FakeClient(verdict(3))
+
+        check_answer(scored_result(), TRANSCRIPT, sample_rubric(), client)
+
+        assert len(client.calls) == 4
+        for call in client.calls:
+            assert call["temperature"] == 0.1
+            assert call["max_tokens"] == 256
+            assert "JSON object" in call["system"]
+
+
+class TestParseResponse:
+    def test_parses_fenced_json(self):
+        raw = '```json\n{"score": 3, "evidence": ["reaches a conclusion"]}\n```'
+        assert _parse_response(raw) == (3, ["reaches a conclusion"])
+
+    def test_accepts_a_whole_float_score(self):
+        assert _parse_response('{"score": 3.0, "evidence": ["x"]}') == (3, ["x"])
+
+    def test_a_score_without_evidence_is_unusable(self):
+        assert _parse_response('{"score": 3}') is None
+        assert _parse_response('{"score": 3, "evidence": []}') is None
+
+    def test_out_of_range_is_unusable(self):
+        assert _parse_response('{"score": 9, "evidence": ["x"]}') is None
+
+
+class TestWriteCheckers:
+    """Story 42c: the pipeline-stage wrapper — default engines, degrade to same object."""
+
+    def test_copies_the_report_onto_the_answer(self, monkeypatch):
+        client = FakeClient(verdict(2))
+        monkeypatch.setattr(checker_module, "get_client", lambda: client)
+        monkeypatch.setattr(checker_module, "get_rubric", sample_rubric)
+
+        out = write_checkers(scored_result(), TRANSCRIPT)
+
+        assert out is not scored_result()
+        assert out.checker is not None
+        assert {c.competency for c in out.checker.checks} == {
+            "communication", "technical_depth", "structure", "ownership"
+        }
+
+    def test_blank_transcript_costs_no_call(self):
+        result = scored_result()
+        client = FakeClient(verdict(2))
+
+        out = write_checkers(result, "   ", client=client, rubric=sample_rubric())
+
+        assert out is result
+        assert client.prompts == []
+
+    def test_no_report_returns_the_same_object(self):
+        result = AnswerResult(
+            answer_id="a_001",
+            question_id="q_001",
+            competencies=CompetencyScores(),  # nothing SCORED to check
+            overall=OverallScore(),
+        )
+        client = FakeClient(verdict(2))
+
+        out = write_checkers(result, TRANSCRIPT, client=client, rubric=sample_rubric())
+
+        assert out is result
+        assert out.checker is None
+
+    def test_a_report_already_carried_survives_a_down_backend(self):
+        report = CheckerReport(
+            checks=[CompetencyCheck(
+                competency="structure", label="Structure / Problem-Solving",
+                authoritative_score=2, checker_score=2, diff=0, agree=True,
+            )]
+        )
+        result = scored_result().model_copy(update={"checker": report})
+        client = FakeClient(LLMError("down"))
+
+        out = write_checkers(result, TRANSCRIPT, client=client, rubric=sample_rubric())
+
+        assert out is result
+        assert out.checker is report

@@ -26,8 +26,8 @@ import pytest
 import mockmate.llm as llm_package
 from mockmate import pipeline
 from mockmate.interview.questions import QuestionBank
+from mockmate.llm import checker, depth, persona, review
 from mockmate.llm import client as llm_client_module
-from mockmate.llm import depth, persona, review
 from mockmate.llm.client import LLMError, OllamaClient
 from mockmate.models import (
     AnswerMeta,
@@ -41,9 +41,9 @@ from mockmate.models import (
 )
 from mockmate.perception import voice
 
-#: The three Epic 7 stages that default to the cached real client when a caller
+#: The four Epic 7 stages that default to the cached real client when a caller
 #: passes none — the exact hole ISSUE-7 found.
-LLM_MODULES = [review, depth, persona]
+LLM_MODULES = [checker, review, depth, persona]
 
 
 def _no_socket(*args, **kwargs):
