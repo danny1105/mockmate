@@ -110,14 +110,14 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 - **Notes:** Chose the wrapper over attaching a `_mockmate_ts_floor` attribute to the MediaPipe object — state lives on our own adapter, not the library's. Depends on ISSUE-3 (merged in #41) to reach the engine on real clips.
 
 ### ISSUE-7 — Pipeline tests reach a live Ollama instead of staying hermetic
-- **Status:** Open
+- **Status:** In review
 - **Priority:** Medium
 - **Area:** tests (pipeline)
 - **Reported:** 09/28/2026
-- **Started:** —
-- **Updated:** —
-- **Branch:** —
-- **PR:** —
+- **Started:** 09/28/2026
+- **Updated:** 09/28/2026
+- **Branch:** issue-7-offline-llm-guard
+- **PR:** https://github.com/danny1105/mockmate/pull/66
 - **Description:** Eight tests in `tests/test_pipeline.py` call `analyze_answer` / `analyze_session` without an `llm_client`, so the Epic 7 stages fall through to the cached `get_client()` and make **real** requests to whatever Ollama is running on the developer's machine. Measured: with the live server the suite takes ~65s; with the backend forced offline it takes ~33s, so roughly half the wall-clock is model I/O that asserts nothing. The suite still passes 626/626 offline, so none of the eight depend on real model output — they trigger a pointless network round-trip and would be slow or failing on a machine with no server. Affected: `TestAnalyzeAnswer::{test_idempotent_when_already_analyzed, test_skips_pitch_energy_for_unconverted, test_transcribes_and_fills_voice_metrics}`, `TestAnalyzeSession::test_enriches_and_scores_all_answers`, and all four `TestBodyStage` tests — reaching `llm.review` and `llm.depth` (and, after Story 41d, `llm.persona`). Fix: inject the existing fakes (`FakeLLMClient` / `ProseLLMClient`) in each of the eight, or add an autouse fixture that patches the three modules' `get_client` so no test can reach a real backend by omission. Verify: full `pytest` passes with no Ollama running and the run time drops back to ~33s.
 - **Notes:** Pre-existing since Story 39/40 — the content stages have always called `get_client()` when `llm_client` is None. Found during Story 41d, when the new persona call pushed `TestBackgroundAnalysis::test_starts_daemon_thread_and_returns_it` past its 5s join; that one test was fixed in #61 (it now injects a fake), the other seven were deliberately left alone as out of scope. Breaks the hermetic-test pattern the other suites hold to, and makes results depend on local machine state.
 
