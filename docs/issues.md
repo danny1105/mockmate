@@ -110,16 +110,17 @@ works it under the normal one-branch-one-PR workflow, and **keeps this file upda
 - **Notes:** Chose the wrapper over attaching a `_mockmate_ts_floor` attribute to the MediaPipe object — state lives on our own adapter, not the library's. Depends on ISSUE-3 (merged in #41) to reach the engine on real clips.
 
 ### ISSUE-6 — Persona prompt-shape assertions deferred out of Story 41c (regression guards unwritten)
-- **Status:** Open
+- **Status:** In review
 - **Priority:** High
 - **Area:** llm (persona.py)
 - **Reported:** 09/28/2026
-- **Started:** —
-- **Updated:** —
-- **Branch:** —
-- **PR:** —
+- **Started:** 09/28/2026
+- **Updated:** 09/28/2026
+- **Branch:** issue-6-persona-prompt-shape-assertions
+- **PR:** https://github.com/danny1105/mockmate/pull/65
 - **Description:** Story 41c landed `mockmate/llm/persona.py` across three PRs (#58 41c1 envelope + `AnswerResult.narrative`, #59 41c2 generator, #60 41c3 `write_narrative` wrapper). The generator's **prompt-shape** assertions were deferred to keep each PR under the 400-line cap, and are currently **not written anywhere** — the shipped safety tests cover no-score-requested and degradation, but nothing pins what the prompt actually *contains*. Four unwritten assertions: (1) **`persona_voice` and every `persona_rules` entry reach the prompt verbatim** — the regression guard that matters; without it a refactor of `_persona_prompt` or a reworded loader could silently drop the faithfulness constraints and every test would still pass, so the model would be asked for a debrief with nothing holding it to the rubric. (2) **All five competencies are rendered**, including absent ones, with `NOT_APPLICABLE` ("not applicable") and `PENDING` ("not scored") worded distinctly — rule 4 requires the narrative to *say* when a competency did not apply or could not be scored, and the model has nothing to notice if they are dropped. (3) **Partial-coverage phrasing** — when `full_coverage < 1.0` the overall line states it was scored over a subset, which is how a behavioral answer's 0.70 coverage stops reading as a full 1–4 score. (4) **Budget/temperature client contract** — `max_tokens == 512` with the shared `temperature == 0.1`. Verify: new test classes in `tests/test_persona.py`, no production change, `pytest` + `ruff` green.
 - **Notes:** Tracked deliberately rather than left as a passing mention, because (1) is a real regression guard, not polish. Deferred during the 41c function-boundary split (#59) purely for the line cap — the tests were written and passing at the time, then held out of the PR. Sequence: 41d (wire `write_narrative` into `analyze_session`) first, then this slice. Keep the ≤400-line cap; if the four assertions do not fit in one PR, split by assertion group, not by dropping (1).
+- **Notes (resolution):** All four assertions fit one PR (235 changed lines, 2 files), so the split guidance went unused. The headline guard is a *pair*: the shipped rules must arrive verbatim **and** the prompt must echo whatever rubric it is handed — a 1-rule sentinel proves the builder is wired to `persona_rules` and not to a hardcoded copy, which a "are the six shipped rules present" check cannot. Verified by seeding 8 regressions into `persona.py` (hardcoded rules, re-worded rules, merged NOT_APPLICABLE/PENDING, dropped coverage clause, dropped absent competencies, dropped evidence, wrong token budget/temperature, constraints moved after the graded result) — each one fails at least one new test. No production change.
 
 ### ISSUE-7 — Pipeline tests reach a live Ollama instead of staying hermetic
 - **Status:** Open
