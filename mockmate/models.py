@@ -742,6 +742,73 @@ class CompetencyScores(BaseModel):
         return cls.model_validate(data)
 
 
+class CompetencyCheck(BaseModel):
+    """Story 42: one competency's A/B read — the checker's independent verdict
+    versus the pipeline's authoritative one.
+
+    Diagnostic only. ``authoritative_score`` is a copy of the real
+    :class:`CompetencyScore` verdict (taken only when its status is SCORED);
+    ``checker_score`` comes from an independent LLM re-grade of the transcript
+    against the rubric's own band table, so the two numbers were reached without
+    either seeing the other. ``diff`` is ``checker_score - authoritative_score``
+    (positive = the independent read is higher) and ``agree`` is ``diff == 0``.
+    Nothing here ever writes back into ``competencies`` — the record exists so
+    the calibration layer (Epic 7 / Story 43) can show where the two reads
+    diverge.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    competency: str = Field(description="rubric key, e.g. 'structure'")
+    label: str = Field(description="display name, matching the rubric section title")
+    authoritative_score: int = Field(ge=1, le=4, description="pipeline's verdict (SCORED)")
+    checker_score: int = Field(ge=1, le=4, description="independent LLM verdict")
+    diff: int = Field(description="checker_score - authoritative_score; 0 when they agree")
+    agree: bool = Field(description="diff == 0")
+    checker_evidence: list[str] = Field(default_factory=list)
+    note: str | None = Field(
+        default=None,
+        description="disagreement flag text; None when the two reads agree",
+    )
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> CompetencyCheck:
+        return cls.model_validate(data)
+
+
+class CheckerReport(BaseModel):
+    """Epic 7 / Story 42: per-answer calibration data — diagnostic only.
+
+    The independent LLM re-scores for one answer, each carrying its diff against
+    the pipeline's authoritative score. ``checks`` holds one entry per competency
+    the checker actually re-graded: only competencies the pipeline had SCORED,
+    and only when the checker's verdict was usable. A competency the checker
+    degraded on is simply absent, and a checker that re-graded nothing is
+    represented by ``AnswerResult.checker`` staying ``None`` (never an empty
+    report). ``note`` is a report-level caveat — unused in v1, kept so a
+    partial-coverage story can be recorded later.
+
+    This is a second opinion recorded alongside the real scores. The pipeline
+    writes it after ``overall_score`` and nothing reads it back into the
+    authoritative ``competencies``/``overall``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    checks: list[CompetencyCheck] = Field(default_factory=list)
+    note: str | None = None
+
+    def to_dict(self) -> dict:
+        return self.model_dump(mode="json")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> CheckerReport:
+        return cls.model_validate(data)
+
+
 class OverallScore(BaseModel):
     """Per-answer rollup: the delivery score (Story 32) and the full score (Story 41b).
 
@@ -789,6 +856,15 @@ class AnswerResult(BaseModel):
             "hiring-manager-voiced prose for this answer (Epic 7 / Story 41c), a "
             "synthesis of the scores and evidence above; None when the persona "
             "degraded or has not run, never an empty string"
+        ),
+    )
+    checker: CheckerReport | None = Field(
+        default=None,
+        description=(
+            "Epic 7 / Story 42: independent LLM re-scores + their diff against "
+            "this answer's authoritative competencies (calibration); diagnostic "
+            "only — never overwrites competencies/overall; None until the checker "
+            "ran and re-graded at least one competency"
         ),
     )
 
