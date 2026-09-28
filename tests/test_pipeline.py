@@ -356,20 +356,32 @@ class ProseLLMClient(FakeLLMClient):
 
     NARRATIVE = "Clear on trade-offs; the rollout plan never lands."
 
-    def __init__(self, response=None, *, narrative=None, persona_error=None) -> None:
+    def __init__(
+        self, response=None, *, narrative=None, persona_error=None, checker_error=None
+    ) -> None:
         super().__init__(response)
         self.narrative = self.NARRATIVE if narrative is None else narrative
         self.persona_error = persona_error
+        self.checker_error = checker_error
         self.persona_calls = 0
         self.persona_prompts: list[str] = []
+        self.checker_calls = 0
+        self.checker_prompts: list[str] = []
 
     def complete(self, prompt, **kwargs) -> str:
-        if "hiring manager or principal engineer" in str(kwargs.get("system", "")):
+        system = str(kwargs.get("system", ""))
+        if "hiring manager or principal engineer" in system:
             self.persona_calls += 1
             self.persona_prompts.append(prompt)
             if self.persona_error is not None:
                 raise self.persona_error
             return self.narrative
+        if "independent interview grader" in system:
+            self.checker_calls += 1
+            self.checker_prompts.append(prompt)
+            if self.checker_error is not None:
+                raise self.checker_error
+            return BAND_REPLY
         return super().complete(prompt, **kwargs)
 
 
@@ -621,3 +633,99 @@ class TestPersonaStage:
         assert result.competencies.structure.score == 3
         assert result.competencies.ownership.score == 3
         assert result.overall.delivery_score is not None  # delivery rollup unaffected
+
+
+class TestCheckerStage:
+    """Story 42c: the diagnostic checker report, its ordering, and what a re-run preserves."""
+
+    def _session(self, tmp_path, monkeypatch, **meta_kwargs):
+        wav = tmp_path / "a_001.wav"
+        wav.write_bytes(b"f")
+        monkeypatch.setattr(voice, "measure_pitch_energy", lambda path: voice.PitchEnergyMetrics())
+        s = completed_session([meta(audio_path=str(wav), **meta_kwargs)])
+        model = FakeModel([fake_segment("x", 0.0, 0.2, [fake_word("x", 0.0, 0.2, 0.9)])])
+        return s, model
+
+    def test_writes_a_checker_report_when_the_backend_is_up(self, tmp_path, monkeypatch):
+        s, model = self._session(tmp_path, monkeypatch)
+        client = ProseLLMClient()
+
+        out = pipeline.analyze_session(
+            s, whisper_model=model, llm_client=client, question_bank=technical_bank()
+        )
+
+        result = out.results[0]
+        assert result.checker is not None
+        assert [c.competency for c in result.checker.checks] == [
+            "communication", "technical_depth", "structure", "ownership"
+        ]
+        for check in result.checker.checks:
+            assert check.authoritative_score == getattr(
+                result.competencies, check.competency
+            ).score
+
+    def test_a_down_backend_leaves_the_scores_and_report_alone(self, tmp_path, monkeypatch):
+        s, model = self._session(tmp_path, monkeypatch)
+        client = ProseLLMClient(checker_error=LLMError("down"))
+
+        out = pipeline.analyze_session(
+            s, whisper_model=model, llm_client=client, question_bank=technical_bank()
+        )
+
+        result = out.results[0]
+        assert client.checker_calls == 4
+        assert result.checker is None
+        assert result.competencies.presence.score is not None  # scoring untouched
+        assert result.overall.delivery_score is not None
+
+    def test_a_rerun_reuses_the_report_without_calling_the_llm(self, tmp_path, monkeypatch):
+        s, model = self._session(tmp_path, monkeypatch)
+        pipeline.analyze_session(
+            s, whisper_model=model, llm_client=ProseLLMClient(), question_bank=technical_bank()
+        )
+        second = ProseLLMClient()
+
+        out = pipeline.analyze_session(
+            s, whisper_model=model, llm_client=second, question_bank=technical_bank()
+        )
+
+        assert second.checker_calls == 0
+        assert out.results[0].checker is not None
+
+    def test_a_rerun_regenerates_when_the_competencies_moved(self, tmp_path, monkeypatch):
+        """Run 1's graders fail, so only Communication is checkable; run 2 fills the
+        content competencies, so reusing run 1's one-check report would under-report."""
+        s, model = self._session(tmp_path, monkeypatch)
+        graders_down = ProseLLMClient(LLMError("down"))
+        first = pipeline.analyze_session(s, whisper_model=model, llm_client=graders_down)
+        assert [c.competency for c in first.results[0].checker.checks] == ["communication"]
+
+        second = ProseLLMClient()
+        out = pipeline.analyze_session(
+            s, whisper_model=model, llm_client=second, question_bank=technical_bank()
+        )
+
+        assert second.checker_calls == 4  # regenerated, not reused
+        assert [c.competency for c in out.results[0].checker.checks] == [
+            "communication", "technical_depth", "structure", "ownership"
+        ]
+
+    def test_a_rerun_keeps_the_previous_report_when_it_cannot_reach_the_model(
+        self, tmp_path, monkeypatch
+    ):
+        """The silent-data-loss case: run 1 could only check Communication, run 2
+        fills the content competencies but the checker backend dies during
+        regeneration — the stale-but-real report must survive rather than the
+        field going blank."""
+        s, model = self._session(tmp_path, monkeypatch)
+        graders_down = ProseLLMClient(LLMError("down"))
+        pipeline.analyze_session(s, whisper_model=model, llm_client=graders_down)
+        blind = ProseLLMClient(checker_error=LLMError("down"))
+
+        out = pipeline.analyze_session(
+            s, whisper_model=model, llm_client=blind, question_bank=technical_bank()
+        )
+
+        assert blind.checker_calls == 4  # regeneration was attempted
+        assert out.results[0].checker is not None  # and the seeded report survived
+        assert [c.competency for c in out.results[0].checker.checks] == ["communication"]

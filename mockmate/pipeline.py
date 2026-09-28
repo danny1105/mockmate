@@ -44,6 +44,7 @@ from __future__ import annotations
 import threading
 
 from mockmate.interview.questions import QuestionBank
+from mockmate.llm.checker import write_checkers
 from mockmate.llm.client import LLMClient
 from mockmate.llm.depth import score_depth
 from mockmate.llm.persona import write_narrative
@@ -169,6 +170,34 @@ def _narrate_answer(
     return write_narrative(answer, transcript, client=client, rubric=rubric)
 
 
+def _check_answer(
+    meta: AnswerMeta,
+    answer: AnswerResult,
+    prior: AnswerResult | None,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+) -> AnswerResult:
+    """Story 42c: one answer's checker report, carried forward across re-runs.
+
+    Mirrors :func:`_narrate_answer`. The report is *seeded* from the prior result
+    before anything can fail, so the value is never lost: a degraded stage returns
+    the same object, and a re-run that cannot reach the model leaves the previous
+    calibration data intact rather than blanking it.
+
+    A seeded report is reused only while the competencies it diffs are unchanged:
+    the checks carry the pipeline's own scores, so once those moved the diff is
+    stale and the report is regenerated — and if that regeneration degrades, the
+    seeded copy is what survives.
+    """
+    if prior is not None and prior.checker is not None:
+        answer = answer.model_copy(update={"checker": prior.checker})
+        if prior.competencies == answer.competencies:
+            return answer
+    transcript = meta.transcript.text if meta.transcript is not None else ""
+    return write_checkers(answer, transcript, client=client, rubric=rubric)
+
+
 def analyze_session(
     session: Session,
     *,
@@ -195,7 +224,9 @@ def analyze_session(
     unaffected. Story 41d then narrates each answer — strictly after
     ``overall_score`` has filled ``full_score`` / ``recommendation``, because the
     narrative is a synthesis of them — carrying any narrative a previous run wrote
-    forward by ``answer_id`` (see :func:`_narrate_answer`). ``rubric`` defaults to
+    forward by ``answer_id`` (see :func:`_narrate_answer`). Story 42c writes each
+    answer's diagnostic checker report right after (calibration data, never merged
+    into the scores), with the same carry-forward rule. ``rubric`` defaults to
     the process-wide one from ``docs/rubric.md``; ``question_bank`` to the cached
     one from ``settings.questions_root``.
 
@@ -227,10 +258,17 @@ def analyze_session(
     for meta in session.answers:
         answer = score_answer(meta, loaded)
         answer.overall = overall_score(answer.competencies, loaded)
+        answered = _narrate_answer(
+            meta,
+            answer,
+            prior.get(answer.answer_id),
+            client=llm_client,
+            rubric=loaded,
+        )
         results.append(
-            _narrate_answer(
+            _check_answer(
                 meta,
-                answer,
+                answered,
                 prior.get(answer.answer_id),
                 client=llm_client,
                 rubric=loaded,

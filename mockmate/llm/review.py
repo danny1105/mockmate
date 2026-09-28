@@ -17,8 +17,9 @@ These functions never raise, so orchestration around them (the ``score_content``
 pipeline stage, wired in Story 39c) never loses the already-completed voice/body
 analysis.
 
-Persona review (Story 41) and the LLM-as-checker (Story 42) land later in this
-module; Technical Depth is Story 40's separate module (``llm/depth.py``).
+Persona review is Story 41's own module (``llm/persona.py``), the LLM-as-checker
+is Story 42's (``llm/checker.py``), and Technical Depth is Story 40's separate
+module (``llm/depth.py``).
 """
 
 from __future__ import annotations

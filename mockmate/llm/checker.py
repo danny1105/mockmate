@@ -24,14 +24,21 @@ reply, a score outside 1-4, or a missing rubric band table all leave that
 competency un-rechecked; a checker that re-graded nothing returns ``None``, and
 nothing here raises. The transport envelope and the shared parsing live in
 :mod:`mockmate.llm.grader`; this module owns its prompt and its evidence rule.
+The pipeline-stage wrapper :func:`write_checkers` lives beside the generator,
+so this module owns how a report is produced and, equally, when one is declined.
 """
 
 from __future__ import annotations
 
-from mockmate.llm.client import LLMClient
+from mockmate.llm.client import LLMClient, get_client
 from mockmate.llm.grader import extract_json_object, grade, score_from
-from mockmate.models import AnswerResult, CheckerReport, CompetencyCheck, CompetencyStatus
-from mockmate.scoring.rubric import Rubric
+from mockmate.models import (
+    AnswerResult,
+    CheckerReport,
+    CompetencyCheck,
+    CompetencyStatus,
+)
+from mockmate.scoring.rubric import Rubric, get_rubric
 
 #: The competencies the checker re-grades. Presence is deliberately absent — see
 #: the module docstring: the rubric feeds it perception signals only, so a
@@ -178,3 +185,29 @@ def _parse_response(raw: str) -> tuple[int, list[str]] | None:
     if not all(isinstance(item, str) and item.strip() for item in evidence):
         return None
     return score, evidence
+
+
+def write_checkers(
+    result: AnswerResult,
+    transcript: str,
+    *,
+    client: LLMClient | None = None,
+    rubric: Rubric | None = None,
+) -> AnswerResult:
+    """Pipeline stage (Story 42c): one answer's checker report, or the answer untouched.
+
+    Pure — an updated :class:`AnswerResult` (``model_copy``) or *the same object*.
+    Returning the same object on every degradation is the half that matters: the
+    report is all this writes, so declining leaves the answer exactly as it was and
+    a re-run may retry. An answer that already carries a report therefore **keeps
+    it** when a later run cannot reach the model.
+
+    ``client=None`` / ``rubric=None`` fall back to the cached accessors, matching
+    how pipeline stages default their engines.
+    """
+    if not transcript or not transcript.strip():
+        return result
+    report = check_answer(result, transcript, rubric or get_rubric(), client or get_client())
+    if report is None:
+        return result
+    return result.model_copy(update={"checker": report})
