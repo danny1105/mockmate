@@ -180,6 +180,7 @@ class QuestionTab:
 
     index: int
     question: Question
+    prompt: gr.Markdown
     status: gr.Markdown
 
 
@@ -452,11 +453,11 @@ def _build_slot(state: InterviewUIState, question: Question, index: int) -> Ques
     52a4 moves the buttons in here.
     """
     with gr.Column():
-        gr.Markdown(
+        prompt = gr.Markdown(
             f"### {question.prompt}\n\n_({question.topic}, difficulty {question.difficulty}/5)_"
         )
         status = gr.Markdown(LOCKED_STATUS)
-    return QuestionTab(index, question, status)
+    return QuestionTab(index, question, prompt, status)
 
 
 def _build_group(state: InterviewUIState, bank: QuestionBank, role: str) -> RoleGroup:
@@ -490,14 +491,40 @@ def _slot_components(slot: QuestionTab) -> tuple:
     return (slot.status,)
 
 
+@dataclass(frozen=True)
+class InterviewPanel:
+    """The assembled Interview panel's components — the handle a test asserts on.
+
+    Story 52a3a: :func:`interview_panel` used to return nothing, so the only way
+    to reach the panel was to test the pure view functions sitting beside it. That
+    is how Story 52a3 shipped the question rendered *below* the recorder on a
+    fully green suite: nothing ever built the panel and looked at it. The panel
+    now hands back what it built, so the render path itself is testable.
+
+    Mirrors :class:`~mockmate.ui.results_panel.ResultsPanel`, which the shell
+    already consumes the same way.
+    """
+
+    role_picker: gr.Dropdown
+    start_button: gr.Button
+    groups: dict[str, RoleGroup]
+    answer_recorder: gr.Video
+    skip_button: gr.Button
+    next_button: gr.Button
+    panel_outputs: tuple
 
 
-def interview_panel(state: InterviewUIState) -> None:
-    """Fill the Interview tab: device check, role picker, chrome, then the question tabs.
+def interview_panel(state: InterviewUIState) -> InterviewPanel:
+    """Fill the Interview tab: device check, role picker, chrome, tabs, recorder.
+
+    Reads top to bottom in the order the candidate reads it: the device check,
+    then the role picker, then the session chrome and **the question tabs**, then
+    the recorder box they act on, then Next/Skip.
 
     ``state`` is the shell's shared :class:`InterviewUIState` (Story 10) — the
     same instance the Results tab reads. Must be called inside a ``gr.Blocks``
-    context (the shell's ``gr.Tab``).
+    context (the shell's ``gr.Tab``). Returns the :class:`InterviewPanel` it
+    built; the shell ignores it, tests assert on it.
     """
     bank = QuestionBank.load_from_dir()
     initial = render_chrome(state)
@@ -539,6 +566,14 @@ def interview_panel(state: InterviewUIState) -> None:
     countdown = gr.Markdown(initial.countdown)
     countdown_timer = gr.Timer(value=1, active=initial.timer_running)
 
+    # Story 52a3a: the question tabs sit where the chrome's prompt used to sit —
+    # above the recorder and the buttons. Story 52a3 built them last, which put
+    # the question the candidate is meant to read *below* the box they record
+    # into. The question is what they read; the recorder is what they act on.
+    groups: dict[str, RoleGroup] = {}
+    for role in roles:
+        groups[role] = _build_group(state, bank, role)
+
     answer_recorder = gr.Video(
         sources=["webcam"],
         include_audio=True,
@@ -552,11 +587,6 @@ def interview_panel(state: InterviewUIState) -> None:
     with gr.Row():
         skip_button = gr.Button("Skip", interactive=initial.can_skip)
         next_button = gr.Button("Next", variant="primary", interactive=initial.can_advance)
-
-    # Story 52a: one group per role, built now and revealed by the live one.
-    groups: dict[str, RoleGroup] = {}
-    for role in roles:
-        groups[role] = _build_group(state, bank, role)
 
     chrome_outputs = [
         status, progress, countdown, next_button, skip_button,
@@ -626,5 +656,15 @@ def interview_panel(state: InterviewUIState) -> None:
     answer_recorder.start_recording(on_recording_started, inputs=None, outputs=None)
     answer_recorder.stop_recording(
         on_recording_stopped, inputs=answer_recorder, outputs=panel_outputs
+    )
+
+    return InterviewPanel(
+        role_picker=role_picker,
+        start_button=start_button,
+        groups=groups,
+        answer_recorder=answer_recorder,
+        skip_button=skip_button,
+        next_button=next_button,
+        panel_outputs=tuple(panel_outputs),
     )
 

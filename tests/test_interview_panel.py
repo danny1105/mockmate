@@ -9,6 +9,7 @@ that render them (52a3): which slot is live, which are settled, which are still
 upcoming — and the rule that only the live slot may move the state machine.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from mockmate.ui.interview_panel import (
     _slot_components,
     advance_question,
     format_time,
+    interview_panel,
     render_chrome,
     render_tab,
     start_interview,
@@ -461,3 +463,104 @@ class TestPanelOutputs:
         advance_question(state, state.index)
         out, at = self.repaint(state, groups, selected=state.index)
         assert out[at["senior_backend"] + 1] == ANSWERED_STATUS
+
+
+class TestAssembledPanel:
+    """Story 52a3a: assert on the panel that is actually built and shown.
+
+    Every other class here tests a pure function in isolation. That is exactly
+    how Story 52a3 shipped the question rendered *below* the recorder on a fully
+    green suite — nothing in the test suite ever built the panel and looked at
+    it. These tests call :func:`interview_panel` and inspect what it assembled.
+    """
+
+    @pytest.fixture
+    def built(self, monkeypatch, tmp_path):
+        """The real panel, built over a two-role bank so roles are tellable apart."""
+        bank = make_two_role_bank(tmp_path)
+        monkeypatch.setattr(QuestionBank, "load_from_dir", staticmethod(lambda root=None: bank))
+        state = InterviewUIState(recordings_root=tmp_path)
+        with gr.Blocks() as demo:
+            panel = interview_panel(state)
+        return state, demo, panel
+
+    def test_one_group_per_role_each_with_a_tab_per_question(self, built):
+        _state, _demo, panel = built
+        assert set(panel.groups) == {"senior_backend", "ml"}
+
+    def test_tabs_are_ordered_by_the_bank(self, built):
+        """Tab order must be the bank's order, not alphabetical or arbitrary."""
+        _state, _demo, panel = built
+        group = panel.groups["senior_backend"]
+        assert [slot.question.id for slot in group.slots] == ["q_001", "q_002"]
+        assert [slot.index for slot in group.slots] == [0, 1]
+
+    def test_each_tab_shows_its_own_question_prompt(self, built):
+        """The question text must be on the screen, not just in the state."""
+        _state, _demo, panel = built
+        prompts = [slot.prompt.value for slot in panel.groups["senior_backend"].slots]
+        assert "Prompt 1" in prompts[0]
+        assert "Prompt 2" in prompts[1]
+        assert prompts[0] != prompts[1], "each tab must carry its own question"
+
+    def test_question_tabs_are_built_above_the_recorder(self, built):
+        """The 52a3 regression: the question was built after the recorder.
+
+        Component ids are assigned in build order, so the highest slot id being
+        below the recorder's is the assertion that the candidate reads the
+        question *before* the box they record into.
+        """
+        _state, _demo, panel = built
+        group = panel.groups["senior_backend"]
+        last_slot = max(slot.prompt._id for slot in group.slots)
+        assert last_slot < panel.answer_recorder._id
+        assert panel.groups["ml"].tabs._id < panel.answer_recorder._id
+
+    def test_group_starts_hidden_and_reveals_on_start(self, built):
+        """The reveal must survive the real wiring, not just the pure function.
+
+        Drives the actual registered start handler through Gradio's own
+        postprocessing, so this covers the output list, the handler and the
+        update — everything between the button and the browser.
+        """
+        state, demo, panel = built
+        live = panel.groups["senior_backend"]
+        assert live.tabs.visible is False, "group must start hidden"
+
+        start = next(
+            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_start"
+        )
+        # the handler must drive exactly the panel's own output list
+        assert tuple(start.outputs) == panel.panel_outputs
+
+        updates = asyncio.run(
+            demo.postprocess_data(start, start.fn("senior_backend"), None)
+        )
+        at = start.outputs.index(live.tabs)
+        assert updates[at] == {"visible": True, "selected": 0, "__type__": "update"}
+        assert state.session is not None
+        assert state.session.role == "senior_backend"
+
+    def test_starting_reveals_only_the_chosen_role(self, built):
+        """The other role's group stays hidden, so a slot is never a phantom."""
+        _state, demo, panel = built
+        start = next(
+            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_start"
+        )
+        updates = asyncio.run(
+            demo.postprocess_data(start, start.fn("ml"), None)
+        )
+        assert updates[start.outputs.index(panel.groups["ml"].tabs)]["visible"] is True
+        assert updates[start.outputs.index(panel.groups["senior_backend"].tabs)]["visible"] is False
+
+    def test_prompt_is_not_also_printed_by_the_chrome(self, built):
+        """No double-printed question: the chrome shows status, not the prompt."""
+        _state, demo, panel = built
+        start = next(
+            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_start"
+        )
+        updates = asyncio.run(
+            demo.postprocess_data(start, start.fn("senior_backend"), None)
+        )
+        chrome_status = updates[start.outputs.index(panel.panel_outputs[0])]
+        assert "rate limiter" not in str(chrome_status)
