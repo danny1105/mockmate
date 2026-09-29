@@ -9,7 +9,7 @@ Story 9 wires the state machine (``mockmate.interview.session``) onto those
 handlers: starting the interview opens the first answer (``STARTED →
 IN_PROGRESS``, ``started_at`` stamped), and advancing past the last question
 completes the session (``IN_PROGRESS → COMPLETED``, ``completed_at`` stamped)
-which swaps the card for a completion placeholder. Story 12 splits Next from
+which swaps the chrome for a completion placeholder. Story 12 splits Next from
 Skip on the recording front: the candidate records each answer with a webcam
 component (raw webm/mp4 — ``WebcamOptions(mirror=False)``, no re-encode), and
 its ``start_recording`` / ``stop_recording`` events drive
@@ -17,6 +17,29 @@ its ``start_recording`` / ``stop_recording`` events drive
 **Next stays disabled until the current question has a captured clip** — the
 app will not advance past an unrecorded answer; Skip explicitly advances
 without recording anything.
+
+Epic 10 / Story 52a replaces the single question card with **one tab per
+question** of the selected role, so the whole interview is visible at once and
+the candidate can look ahead (:func:`render_tab` says which slot is live, which
+are settled, and which are still upcoming). Navigation and the answer boundary
+are deliberately the same thing: **clicking a tab is pure navigation and never
+re-anchors the session** — only Next/Skip *in the live slot* call
+:func:`advance_question`, which stays the one place that segments the answer and
+moves the state machine. Nothing under ``capture/`` changes: each answer is
+still the same per-answer :class:`~mockmate.models.RawClip` → segment the
+pipeline already consumes. Story 52b moves the recorder itself into the slots;
+this story keeps the single recorder in the chrome.
+
+Gradio builds components once, but the question set is only known once a role
+is picked, so there is **one tab group per role**, hidden until it is previewed
+or started, rather than one group rebuilt per start. A group holds exactly its
+own role's questions, so a slot is never a phantom.
+
+Slot outcomes are **derived, never stored**: a question counts as answered when
+its id is in ``session.answers`` or ``session.raw_clips``, so a tab's label can
+never drift from the model. A settled slot is view-only — its Next/Skip stay
+disabled, so a finished answer can be neither re-advanced nor (from Story 52b)
+re-recorded).
 
 Epic 3 / Story 11 add a device pre-flight above the start row: the candidate
 records a webcam clip and a mic clip, each is verified by
@@ -28,12 +51,13 @@ The one live :class:`~mockmate.models.Session` is held in memory in an
 :class:`InterviewUIState`. Since Story 10 the shell (``mockmate.ui.tabs``)
 creates that state and injects it into this panel *and* the Results panel,
 so both tabs read the same session — single local user, so a single
-in-process holder is the honest model (Epic 2 overview).
+in-process holder is the honest model (Epic 2 overview). The role picker is
+disabled while a session is live, so a mid-interview role change cannot leave
+the visible group disagreeing with ``session.role``.
 
-Deliberately out of scope: timestamp-relative segmentation and persistence of
-the clips (Epic 3 / Story 13's ``capture/convert.py`` — Story 12 holds raw
-clips in memory only), and timer auto-advance (the countdown just floors at
-00:00). The post-session summary itself lives in ``mockmate.ui.results_panel``.
+Deliberately out of scope: a per-tab recorder (Story 52b), timer auto-advance
+(the countdown just floors at 00:00), and flow ergonomics (Story 53). The
+post-session summary itself lives in ``mockmate.ui.results_panel``.
 
 Flow handlers take the state object as a parameter (never a module global),
 so the whole start → advance → tick sequence is unit-testable without
@@ -53,7 +77,7 @@ import gradio as gr
 from mockmate.capture.preflight import DeviceCheck, DeviceState, check_audio_path, check_video
 from mockmate.capture.recorder import begin_recording, current_question_clip, end_recording
 from mockmate.capture.segmenter import segment_current_answer
-from mockmate.interview.questions import QuestionBank
+from mockmate.interview.questions import Question, QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
 from mockmate.pipeline import start_background_analysis
@@ -67,10 +91,12 @@ EMPTY_PROGRESS = "—"
 EMPTY_COUNTDOWN = "**Time left:** —"
 COMPLETE_PROMPT = "### Interview complete\n\n_Start a new interview to run another._"
 COMPLETE_PROGRESS = "**Interview complete**"
+#: Chrome status while the interview runs — the question itself lives in its tab.
+CHROME_RUNNING = ""
 
-# Per-slot status lines (Epic 10 / Story 52a). Plain UI text — not rubric territory.
+# Per-slot status lines (Story 52a). Plain UI text — not rubric territory.
 LOCKED_STATUS = "_Start the interview to answer._"
-CURRENT_STATUS = "**Answering now.** Record your answer, then Next or Skip."
+CURRENT_STATUS = "**Answering now.** Record your answer below, then Next or Skip."
 ANSWERED_STATUS = "**Answered.** Settled — read it back, don't re-record it."
 SKIPPED_STATUS = "**Skipped.** No answer was recorded for this question."
 UPCOMING_STATUS = "_Upcoming — look ahead, or record this one when you get here._"
@@ -104,14 +130,20 @@ class InterviewUIState:
 
 @dataclass(frozen=True)
 class InterviewChrome:
-    """The session-level surface above the question — plain values, no Gradio types.
+    """The session-level surface above the question tabs — plain values.
 
-    Epic 10 / Story 52a2: named for what it is. The question prompt and the two
-    answer gates still live here; Story 52a3 moves both into the question's own
-    tab, leaving this as progress, countdown and the role lock.
+    ``status`` carries only the two states that are not a question: the empty
+    prompt before a session exists and the completion notice after one. During
+    the interview the question itself lives in its own tab, so ``status`` is
+    blank and the live question is the tab the candidate is looking at.
+
+    ``can_advance``/``can_skip`` are the live slot's own gates, read straight
+    from :func:`render_tab` so the chrome's buttons can never disagree with the
+    tab the candidate is reading. Story 52a4 moves the buttons into that tab and
+    drops both fields.
     """
 
-    prompt: str
+    status: str
     progress: str
     countdown: str
     can_advance: bool
@@ -130,6 +162,44 @@ class QuestionTabView:
     can_skip: bool
 
 
+#: What any slot renders when its group is not the live one, and what a
+#: recorded question reads as once its answer is settled behind the boundary.
+LOCKED_TAB = QuestionTabView(LOCKED_STATUS, False, False, False)
+UPCOMING_TAB = QuestionTabView(UPCOMING_STATUS, False, False, False)
+ANSWERED_TAB = QuestionTabView(ANSWERED_STATUS, False, False, False)
+SKIPPED_TAB = QuestionTabView(SKIPPED_STATUS, False, False, False)
+
+
+@dataclass(frozen=True)
+class QuestionTab:
+    """The components of one question tab, plus the question they render.
+
+    Story 52a3: read-only - the prompt and the slot's status. Story 52a4 adds
+    this tab's own Next and Skip.
+    """
+
+    index: int
+    question: Question
+    status: gr.Markdown
+
+
+@dataclass(frozen=True)
+class RoleGroup:
+    """One role's tab group: the container plus its question tabs, in order.
+
+    ``tabs`` is the :class:`gr.Tabs` the group's slots live in — the handle the
+    start handler uses to reveal the group and the live handler uses to move the
+    selection. ``outputs`` is the ordered list every repaint of the group writes,
+    so one closure serves all of its tabs.
+    """
+
+    role: str
+    tabs: gr.Tabs
+    questions: tuple[Question, ...]
+    slots: tuple[QuestionTab, ...]
+    outputs: tuple
+
+
 @dataclass(frozen=True)
 class PreflightView:
     """Device-check status lines plus whether Start is enabled — plain strings."""
@@ -146,21 +216,16 @@ def format_time(seconds: int) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
-def render_chrome(state: InterviewUIState, bank: QuestionBank) -> InterviewChrome:
+def render_chrome(state: InterviewUIState) -> InterviewChrome:
     """Pure view of the session-level chrome — the single source of display truth.
 
-    Story 12: ``can_advance`` (Next) is gated on a captured clip for the
-    current question — the app won't advance past an unrecorded answer;
-    ``can_skip`` stays open while in progress, because Skip explicitly records
-    nothing.
-
-    Story 52a2: ``can_change_role`` locks the role picker once answers are live.
-    A role is the question set the session is walking, so switching it mid-run
-    would silently repoint the boundary at questions this candidate never saw.
+    The question itself is not here: Story 52a moved it into its own tab, so
+    ``status`` carries only the empty prompt and the completion notice, and the
+    countdown/progress track whichever answer is live.
     """
     if state.session is None:
         return InterviewChrome(
-            prompt=EMPTY_PROMPT,
+            status=EMPTY_PROMPT,
             progress=EMPTY_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
@@ -171,7 +236,7 @@ def render_chrome(state: InterviewUIState, bank: QuestionBank) -> InterviewChrom
     session = state.session
     if session.status is SessionStatus.COMPLETED:
         return InterviewChrome(
-            prompt=COMPLETE_PROMPT,
+            status=COMPLETE_PROMPT,
             progress=COMPLETE_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
@@ -179,16 +244,13 @@ def render_chrome(state: InterviewUIState, bank: QuestionBank) -> InterviewChrom
             timer_running=False,
             can_change_role=True,
         )
-    question = bank.get(session.question_ids[state.index])
-    total = len(session.question_ids)
+    live = render_tab(state, state.index, session.question_ids[state.index])
     return InterviewChrome(
-        prompt=(
-            f"### {question.prompt}\n\n_({question.topic}, difficulty {question.difficulty}/5)_"
-        ),
-        progress=f"**Question {state.index + 1} of {total}**",
+        status=CHROME_RUNNING,
+        progress=f"**Question {state.index + 1} of {len(session.question_ids)}**",
         countdown=f"**Time left:** {format_time(state.seconds_left)}",
-        can_advance=current_question_clip(session) is not None,
-        can_skip=True,
+        can_advance=live.can_advance,
+        can_skip=live.can_skip,
         timer_running=state.seconds_left > 0,
         can_change_role=False,
     )
@@ -198,7 +260,7 @@ def _answered_ids(session: Session) -> set[str]:
     """Question ids holding media: segmented answers plus clips not yet moved.
 
     Derived, never stored, so a tab's label cannot drift from the model — a
-    recorded take reads as answered whether Story 13 has segmented it yet or not.
+    recorded take shows as answered whether Story 13 has segmented it yet or not.
     """
     return {answer.question_id for answer in session.answers} | {
         clip.question_id for clip in session.raw_clips
@@ -225,14 +287,12 @@ def render_tab(state: InterviewUIState, index: int, question_id: str) -> Questio
     """
     session = state.session
     if session is None:
-        return QuestionTabView(LOCKED_STATUS, False, False, False)
+        return LOCKED_TAB
     answered = question_id in _answered_ids(session)
     if session.status is not SessionStatus.IN_PROGRESS:
         # Completed: no answer is live, so every question has been settled one
         # way or the other.
-        return QuestionTabView(
-            ANSWERED_STATUS if answered else SKIPPED_STATUS, False, False, False
-        )
+        return ANSWERED_TAB if answered else SKIPPED_TAB
     if index == state.index:
         return QuestionTabView(
             CURRENT_STATUS,
@@ -241,10 +301,10 @@ def render_tab(state: InterviewUIState, index: int, question_id: str) -> Questio
             True,
         )
     if answered:
-        return QuestionTabView(ANSWERED_STATUS, False, False, False)
+        return ANSWERED_TAB
     if index < state.index:
-        return QuestionTabView(SKIPPED_STATUS, False, False, False)
-    return QuestionTabView(UPCOMING_STATUS, False, False, False)
+        return SKIPPED_TAB
+    return UPCOMING_TAB
 
 
 def _status_line(label: str, check: DeviceCheck) -> str:
@@ -295,15 +355,15 @@ def advance_question(
 ) -> None:
     """Finish the current answer: open the next question or complete the session.
 
-    ``tab_index`` is the tab whose Next/Skip was clicked. The tab boundary **is**
-    the answer boundary, so a click on any other tab is navigation and not an
-    answer boundary: it is ignored, which is what makes a settled take safe to
-    re-read and keeps a stray click from advancing the session.
-
     Calls Story 9's ``advance_answer`` — an in-progress session either moves
     its logical boundary to the next question or transitions to ``COMPLETED``
     when it was the last one. Next and Skip are identical here; the recording
     behaviour in Epic 3 tells them apart on the recording front.
+
+    Epic 10 / Story 52a: ``tab_index`` is the slot whose Next/Skip was pressed.
+    Only the live slot may move the machine — a click on a settled or upcoming
+    tab is navigation, not an answer boundary — so a wrong tab is a no-op rather
+    than a second segmentation of an already-advanced question.
 
     Epic 3 / Story 13: advancing is the answer boundary, so the current
     question's clip (if any) is segmented first — converted to ``.wav``+``.mp4``
@@ -343,7 +403,7 @@ def tick(state: InterviewUIState) -> None:
 def to_chrome_outputs(view: InterviewChrome) -> tuple:
     """Translate a chrome view into Gradio outputs (order = the chrome list)."""
     return (
-        view.prompt,
+        view.status,
         view.progress,
         view.countdown,
         gr.update(interactive=view.can_advance),
@@ -353,15 +413,94 @@ def to_chrome_outputs(view: InterviewChrome) -> tuple:
     )
 
 
+def to_tab_outputs(view: QuestionTabView) -> tuple:
+    """Translate one tab view into its slot's Gradio outputs (order = slot order)."""
+    return (view.status,)
+
+
+def to_panel_outputs(
+    state: InterviewUIState,
+    groups: dict[str, RoleGroup],
+    *,
+    selected: int,
+) -> tuple:
+    """Every panel output for the current state: chrome, then each group, then its slots.
+
+    One flat list keeps the wiring honest — start, advance and the recorder all
+    repaint the same set, and a group that is not the live one is revealed
+    hidden with every slot locked, so only the running role's tabs are usable.
+    ``selected`` moves the tab bar: the handlers pass the live answer's index, so
+    a repaint is also the "go to the question I am answering" gesture.
+    """
+    session = state.session
+    live_role = session.role if session is not None else None
+    updates: list = [*to_chrome_outputs(render_chrome(state))]
+    for group in groups.values():
+        is_live = group.role == live_role
+        updates.append(gr.Tabs(visible=is_live, selected=selected if is_live else 0))
+        for slot in group.slots:
+            view = render_tab(state, slot.index, slot.question.id) if is_live else LOCKED_TAB
+            updates.extend(to_tab_outputs(view))
+    return tuple(updates)
+
+
+def _build_slot(state: InterviewUIState, question: Question, index: int) -> QuestionTab:
+    """One question tab: its prompt and its status line.
+
+    Read-only in Story 52a3 — Next and Skip stay in the chrome, gated off this
+    slot's own view, so the question and its buttons can never disagree. Story
+    52a4 moves the buttons in here.
+    """
+    with gr.Column():
+        gr.Markdown(
+            f"### {question.prompt}\n\n_({question.topic}, difficulty {question.difficulty}/5)_"
+        )
+        status = gr.Markdown(LOCKED_STATUS)
+    return QuestionTab(index, question, status)
+
+
+def _build_group(state: InterviewUIState, bank: QuestionBank, role: str) -> RoleGroup:
+    """Build one role's tab group — a tab per question, in bank order.
+
+    The group starts hidden and is revealed by the first repaint that makes it
+    live. One group per role (rather than one rebuilt per Start) is what Gradio's
+    build-once model allows, and a group holds exactly its own role's questions
+    so a slot is never a phantom.
+    """
+    questions = tuple(bank.questions_for_role(role))
+    with gr.Tabs(visible=False) as tabs:
+        slots = []
+        for index, question in enumerate(questions):
+            with gr.Tab(f"Q{index + 1} · {question.topic}"):
+                slots.append(_build_slot(state, question, index))
+    return RoleGroup(
+        role=role,
+        tabs=tabs,
+        questions=questions,
+        slots=tuple(slots),
+        outputs=(
+            tabs,
+            *(component for slot in slots for component in _slot_components(slot)),
+        ),
+    )
+
+
+def _slot_components(slot: QuestionTab) -> tuple:
+    """One slot's components in the order :func:`to_tab_outputs` writes them."""
+    return (slot.status,)
+
+
+
+
 def interview_panel(state: InterviewUIState) -> None:
-    """Fill the Interview tab: role picker, start, question card, timer, next/skip.
+    """Fill the Interview tab: device check, role picker, chrome, then the question tabs.
 
     ``state`` is the shell's shared :class:`InterviewUIState` (Story 10) — the
     same instance the Results tab reads. Must be called inside a ``gr.Blocks``
     context (the shell's ``gr.Tab``).
     """
     bank = QuestionBank.load_from_dir()
-    initial = render_chrome(state, bank)
+    initial = render_chrome(state)
     preflight = render_preflight(state)
     roles = bank.roles()
 
@@ -395,9 +534,10 @@ def interview_panel(state: InterviewUIState) -> None:
             interactive=preflight.can_start,
         )
 
-    question_card = gr.Markdown(initial.prompt)
+    status = gr.Markdown(initial.status)
     progress = gr.Markdown(initial.progress)
     countdown = gr.Markdown(initial.countdown)
+    countdown_timer = gr.Timer(value=1, active=initial.timer_running)
 
     answer_recorder = gr.Video(
         sources=["webcam"],
@@ -406,17 +546,30 @@ def interview_panel(state: InterviewUIState) -> None:
         label=RECORDING_LABEL,
     )
 
+    # Story 52a3: Next/Skip still sit in the chrome and are driven by the live
+    # slot's gates, so the question and its buttons are never out of step. 52a4
+    # moves both into the tab.
     with gr.Row():
         skip_button = gr.Button("Skip", interactive=initial.can_skip)
         next_button = gr.Button("Next", variant="primary", interactive=initial.can_advance)
 
-    countdown_timer = gr.Timer(value=1, active=initial.timer_running)
+    # Story 52a: one group per role, built now and revealed by the live one.
+    groups: dict[str, RoleGroup] = {}
+    for role in roles:
+        groups[role] = _build_group(state, bank, role)
 
     chrome_outputs = [
-        question_card, progress, countdown, next_button, skip_button,
+        status, progress, countdown, next_button, skip_button,
         countdown_timer, role_picker,
     ]
     preflight_outputs = [camera_status, mic_status, readiness, start_button]
+    # One flat list, in the order `to_panel_outputs` writes it: chrome, then each
+    # group's own slice. A group's `outputs` is that slice, so the wiring can
+    # never drift from the repaint it is bound to.
+    panel_outputs = [
+        *chrome_outputs,
+        *(component for group in groups.values() for component in group.outputs),
+    ]
 
     def on_camera_stop(path: str | None) -> tuple:
         state.camera_check = check_video(path)
@@ -429,17 +582,19 @@ def interview_panel(state: InterviewUIState) -> None:
     def on_start(role: str | None) -> tuple:
         if role is not None:
             start_interview(state, role, bank)
-        return to_chrome_outputs(render_chrome(state, bank))
+        return to_panel_outputs(state, groups, selected=0)
 
     def on_advance() -> tuple:
         # Story 21: completing the session kicks voice analysis onto a
         # background thread — the Results tab polls until it finishes.
         advance_question(state, state.index, on_complete=start_background_analysis)
-        return to_chrome_outputs(render_chrome(state, bank))
+        return to_panel_outputs(state, groups, selected=state.index)
 
     def on_tick() -> tuple:
+        """Repaint the chrome only — never the tab bar, so a candidate reading
+        ahead is not yanked back to the live question once a second."""
         tick(state)
-        return to_chrome_outputs(render_chrome(state, bank))
+        return to_chrome_outputs(render_chrome(state))
 
     def on_recording_started() -> None:
         """Anchor the webcam recorder to the current boundary (Story 12).
@@ -454,20 +609,22 @@ def interview_panel(state: InterviewUIState) -> None:
     def on_recording_stopped(path: str | None) -> tuple:
         """Hold the finished clip against its boundary, then re-render.
 
-        ``end_recording`` upserts on retake; a fresh clip re-enables Next via
-        the gated ``render`` below. No advance happens here — Next/Skip own it.
+        ``end_recording`` upserts on retake; a fresh clip settles the tab (and so
+        re-enables Next on the *next* question) via the gated ``render_tab``
+        below. No advance happens here — Next/Skip own it.
         """
         if path and state.session is not None and state.session.recording_question_id is not None:
             end_recording(state.session, path)
-        return to_chrome_outputs(render_chrome(state, bank))
+        return to_panel_outputs(state, groups, selected=state.index)
 
     camera.stop_recording(on_camera_stop, inputs=camera, outputs=preflight_outputs)
     mic.change(on_mic_change, inputs=mic, outputs=preflight_outputs)
-    start_button.click(on_start, inputs=role_picker, outputs=chrome_outputs)
-    next_button.click(on_advance, inputs=None, outputs=chrome_outputs)
-    skip_button.click(on_advance, inputs=None, outputs=chrome_outputs)
+    start_button.click(on_start, inputs=role_picker, outputs=panel_outputs)
+    next_button.click(on_advance, inputs=None, outputs=panel_outputs)
+    skip_button.click(on_advance, inputs=None, outputs=panel_outputs)
     countdown_timer.tick(on_tick, inputs=None, outputs=chrome_outputs)
     answer_recorder.start_recording(on_recording_started, inputs=None, outputs=None)
     answer_recorder.stop_recording(
-        on_recording_stopped, inputs=answer_recorder, outputs=chrome_outputs
+        on_recording_stopped, inputs=answer_recorder, outputs=panel_outputs
     )
+

@@ -4,9 +4,9 @@ Handlers take an explicit ``InterviewUIState``, so the whole
 start → advance → tick → complete sequence is unit-tested without launching
 Gradio; one build test covers the panel's event wiring inside a Blocks context.
 
-Story 52a (52a1) covers the per-question tab *views*: which slot is live, which
-are settled, which are still upcoming — and the rule that only the live slot may
-move the state machine. Gradio's tab components land with 52a2.
+Story 52a covers the per-question tab *views* (52a1) and the Gradio tab groups
+that render them (52a3): which slot is live, which are settled, which are still
+upcoming — and the rule that only the live slot may move the state machine.
 """
 
 import json
@@ -32,12 +32,16 @@ from mockmate.ui.interview_panel import (
     UPCOMING_STATUS,
     InterviewUIState,
     QuestionTabView,
+    _build_group,
+    _slot_components,
     advance_question,
     format_time,
     render_chrome,
     render_tab,
     start_interview,
     tick,
+    to_chrome_outputs,
+    to_panel_outputs,
 )
 from mockmate.ui.results_panel import EMPTY_RESULTS, results_markdown
 from mockmate.ui.tabs import interview_tab
@@ -74,6 +78,13 @@ def tab(state: InterviewUIState, index: int) -> QuestionTabView:
     return render_tab(state, index, f"q_{index + 1:03d}")
 
 
+def make_two_role_bank(tmp_path: Path) -> QuestionBank:
+    """Two roles, so one tab group per role can be told apart in a repaint."""
+    (tmp_path / "a.json").write_text(json.dumps([question(i, "senior_backend") for i in (1, 2)]))
+    (tmp_path / "b.json").write_text(json.dumps([question(i, "ml") for i in (3, 4)]))
+    return QuestionBank.load_from_dir(tmp_path)
+
+
 def record_current_answer(state: InterviewUIState, name: str = "answer.webm") -> None:
     """Simulate the webcam recorder: write a real raw clip, then begin+stop one take."""
     raw_root = Path(state.recordings_root)
@@ -87,6 +98,11 @@ def record_current_answer(state: InterviewUIState, name: str = "answer.webm") ->
 @pytest.fixture
 def bank(tmp_path: Path) -> QuestionBank:
     return make_bank("senior_backend", tmp_path)
+
+
+@pytest.fixture
+def two_role_bank(tmp_path: Path) -> QuestionBank:
+    return make_two_role_bank(tmp_path)
 
 
 @pytest.fixture
@@ -104,21 +120,22 @@ class TestFormatTime:
 
 
 class TestChrome:
-    """Story 52a2: the session-level surface, including the role lock."""
+    """Story 52a2/52a3: the session-level surface, and the role lock."""
 
     def test_pre_start_empty_state(self, state, bank):
-        view = render_chrome(state, bank)
-        assert view.prompt == EMPTY_PROMPT
+        view = render_chrome(state)
+        assert view.status == EMPTY_PROMPT
         assert view.progress == EMPTY_PROGRESS
         assert view.countdown == EMPTY_COUNTDOWN
         assert view.can_advance is False
         assert view.timer_running is False
         assert view.can_change_role is True  # nothing to lock yet
 
-    def test_first_question_after_start(self, state, bank):
+    def test_status_is_blank_while_a_question_is_live(self, state, bank):
+        """Story 52a3: the question lives in its own tab, not in the chrome."""
         start_interview(state, "senior_backend", bank)
-        view = render_chrome(state, bank)
-        assert "Prompt 1" in view.prompt
+        view = render_chrome(state)
+        assert view.status == ""  # no double-printed question
         assert view.progress == "**Question 1 of 3**"
         assert view.countdown == "**Time left:** 02:00"
         assert view.can_advance is False  # story 12: Next waits for a recorded clip
@@ -131,13 +148,13 @@ class TestChrome:
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
             advance_question(state, state.index)
-        assert render_chrome(state, bank).can_change_role is True
+        assert render_chrome(state).can_change_role is True
 
     def test_next_gated_on_captured_clip(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        assert render_chrome(state, bank).can_advance is False
+        assert render_chrome(state).can_advance is False
         record_current_answer(state)
-        view = render_chrome(state, bank)
+        view = render_chrome(state)
         assert view.can_advance is True
         assert view.can_skip is True
         assert state.session.raw_clips[0].question_id == "q_001"
@@ -213,12 +230,12 @@ class TestAdvanceQuestion:
         for _ in range(2):
             record_current_answer(state)
             advance_question(state, state.index)
-        view = render_chrome(state, bank)
+        view = render_chrome(state)
         assert view.can_skip is True  # the last answer must still be finishable
         assert view.can_advance is False  # ...but only once it has a clip
         assert view.progress == "**Question 3 of 3**"
         record_current_answer(state)
-        assert render_chrome(state, bank).can_advance is True
+        assert render_chrome(state).can_advance is True
 
     def test_skip_advances_without_a_clip(self, state, bank):
         start_interview(state, "senior_backend", bank)
@@ -309,9 +326,9 @@ class TestCompletion:
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
             advance_question(state, state.index)
-        view = render_chrome(state, bank)
+        view = render_chrome(state)
         assert state.session.status is SessionStatus.COMPLETED
-        assert view.prompt == COMPLETE_PROMPT
+        assert view.status == COMPLETE_PROMPT
         assert view.progress == COMPLETE_PROGRESS
         assert view.countdown == EMPTY_COUNTDOWN
         assert view.can_advance is False
@@ -341,7 +358,7 @@ class TestTick:
             tick(state)
         assert state.seconds_left == 0
         assert state.index == 0
-        assert render_chrome(state, bank).timer_running is False
+        assert render_chrome(state).timer_running is False
 
     def test_noop_without_session(self, state):
         tick(state)
@@ -379,3 +396,68 @@ class TestPanelBuild:
         with gr.Blocks():
             tab = interview_tab(InterviewUIState())
         assert isinstance(tab, gr.Tab)
+
+    def test_group_is_one_hidden_tab_per_question(self, state, two_role_bank):
+        """Story 52a3: a group is built once, hidden, holding exactly its questions."""
+        with gr.Blocks():
+            group = _build_group(state, two_role_bank, "senior_backend")
+        assert [slot.question.id for slot in group.slots] == ["q_001", "q_002"]
+        assert group.tabs.visible is False
+        # `outputs` is the ordered list a repaint writes, so wiring can never
+        # drift from the repaint it is bound to.
+        assert group.outputs == (group.tabs, *(c for s in group.slots for c in _slot_components(s)))
+
+
+class TestPanelOutputs:
+    """Story 52a3: the repaint reveals the live role and locks every other one."""
+
+    def build_groups(self, state, bank):
+        with gr.Blocks():
+            return {role: _build_group(state, bank, role) for role in bank.roles()}
+
+    def repaint(self, state, groups, *, selected=0):
+        """The panel outputs, plus where each role's block starts in that list."""
+        out = to_panel_outputs(state, groups, selected=selected)
+        start = len(to_chrome_outputs(render_chrome(state)))
+        at = {}
+        for role in groups:  # same insertion order to_panel_outputs walks
+            at[role] = start
+            start += len(groups[role].outputs)
+        return out, at
+
+    def test_before_start_every_group_is_hidden_and_locked(self, state, two_role_bank):
+        groups = self.build_groups(state, two_role_bank)
+        out, at = self.repaint(state, groups)
+        for role, index in at.items():
+            assert out[index].visible is False, role
+            assert out[index + 1] == LOCKED_STATUS
+
+    def test_only_the_running_role_is_revealed(self, state, two_role_bank):
+        groups = self.build_groups(state, two_role_bank)
+        start_interview(state, "senior_backend", two_role_bank)
+        out, at = self.repaint(state, groups)
+        live = at["senior_backend"]
+        assert out[live].visible is True
+        assert out[live + 1] == CURRENT_STATUS
+        assert out[live + 2] == UPCOMING_STATUS
+        other = at["ml"]
+        assert out[other].visible is False
+        assert out[other + 1] == LOCKED_STATUS
+
+    def test_selection_follows_the_live_answer(self, state, two_role_bank):
+        groups = self.build_groups(state, two_role_bank)
+        start_interview(state, "senior_backend", two_role_bank)
+        advance_question(state, state.index)
+        out, at = self.repaint(state, groups, selected=state.index)
+        live = at["senior_backend"]
+        assert out[live].selected == 1
+        assert out[live + 1] == SKIPPED_STATUS  # behind the answer boundary
+        assert out[live + 2] == CURRENT_STATUS  # ...and the second tab is now live
+
+    def test_a_recorded_answer_reads_as_answered(self, state, two_role_bank):
+        groups = self.build_groups(state, two_role_bank)
+        start_interview(state, "senior_backend", two_role_bank)
+        record_current_answer(state)
+        advance_question(state, state.index)
+        out, at = self.repaint(state, groups, selected=state.index)
+        assert out[at["senior_backend"] + 1] == ANSWERED_STATUS
