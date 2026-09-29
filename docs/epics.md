@@ -123,9 +123,46 @@ upgrade + validation layer, not a dependency.
 49. Role/JD-tailored question generation
 50. Difficulty adaptation based on performance
 
+## Epic 10 — UI Cleanup
+*Presentation only. `ui/` (and docs) — no capture, segmentation, pipeline, or scoring change.
+The product works; these stories make it pleasant to use. Started 09/29/2026.*
+
+51. Permission-only device check — replace Story 11's record-and-verify pre-flight with a
+    permission-only check: mount the capture components so the browser prompts once, and report
+    whether permission was granted. Drop the "record a 2–3s clip to verify" step (and the
+    cv2/soundfile clip inspection it needed from the UI) — the browser is the authority on whether
+    a device is usable, so the app only needs to ask and observe. Unlocks the Start button once
+    both permissions are granted.
+52. **Per-question tabs with per-tab recording** — restructure the Interview tab so every question
+    of the running session is its own tab, and each tab owns its own start-recording control
+    (camera/mic starts per tab). Recording stays **per-answer** exactly as today: each tab's take
+    produces the same per-answer `RawClip` → segment the pipeline already consumes. A UI
+    reorganization, **not** a change to the recording/segmentation model.
+    - _Split (over the 400-line PR cap): 52a per-question tab slots — labels, prompts, per-tab
+      status, per-tab Next/Skip, tab selection, and one tab group per role; 52b per-tab recording —
+      move the webcam into each slot and gate `begin_recording`/`end_recording` per question id._
+    - Preserved by contract: the per-answer `RawClip` → segment flow, the `session.py` state-machine
+      transitions, the completion state, and everything downstream (analysis reads the same
+      per-answer segments). Touches `ui/` only.
+53. Interview flow polish — the ergonomics Story 52 leaves rough: role/session lockout while a
+    session is live, clear affordance for which question is the live answer, countdown placement,
+    keyboard/click affordances, and what happens when the candidate re-orders or revisits a tab.
+54. Tame results evidence verbosity — the Results tab's per-answer evidence lists (voice + body
+    metrics, competency evidence, narrative) are long enough to bury the verdicts. Keep every fact
+    the rubric needs but present it compactly (collapse/expand, tighter copy, cap the visible
+    count) so a score can be read at a glance.
+55. Results panel density & layout — spacing, column widths, section order, and how the
+    per-question sections stack, so a full interview is scannable without hunting.
+56. Visual / theming pass — consistent typography, colour, spacing scale, and a dark/light-aware
+    palette across both tabs (including state colours for good/weak signals). Last of the six:
+    it only makes sense once the layout is settled.
+
 ---
 
 ### Sequencing notes
 - Epics 4 and 5 are independent — parallelize if you want, but voice first (lower risk).
 - Stop after 6a for a genuinely usable free tool. Everything past it is upgrade/validation.
 - Story 42 is the point of the whole design: use the LLM to *check* your own scoring before trusting it.
+- Epic 10 is orthogonal to the rest of the backlog (UI only, no model or capture changes) — its
+  stories can be picked up in any order, but they build on each other: 51 before 52 (a lighter
+  pre-flight means less to carry into the tabbed layout), 52 before 53–56, and 56 last.
