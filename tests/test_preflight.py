@@ -2,13 +2,9 @@
 
 The checks are stateless clip verifiers, so everything runs against synthetic
 fixtures written to ``tmp_path`` — a generated WAV for the mic, a cv2-written
-clip for the camera.
-
-Story 51 retired this path from the UI: the browser now reports permission and
-no clip is inspected. The remaining clip-verifier tests live here until 51b
-deletes the module. The UI gate that used to be tested here
-(``render_preflight``) moved to ``tests/test_interview_panel.py``, where the
-panel's own behaviour is tested.
+clip for the camera. Story 51 retired this path from the UI (the browser now
+reports permission); these live here until 51b deletes the module, and the UI
+gate moved to ``tests/test_interview_panel.py``.
 """
 
 from pathlib import Path

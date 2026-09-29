@@ -470,13 +470,17 @@ class TestPanelOutputs:
 
 
 class TestPermissionProbe:
-    """Story 51: mapping what the browser said onto the Start gate."""
+    """Story 51: mapping the probe's JSON payload onto the Start gate."""
+
+    @staticmethod
+    def _payload(camera: str, mic: str) -> str:
+        return json.dumps({"v": 1, "camera": camera, "mic": mic})
 
     def test_granted_both_unlocks_start(self):
         state = InterviewUIState()
         assert render_preflight(state).can_start is False, "not checked yet"
         state.camera_permission, state.mic_permission = parse_permission_result(
-            "granted", "granted"
+            self._payload("granted", "granted")
         )
         view = render_preflight(state)
         assert view.can_start is True
@@ -485,38 +489,45 @@ class TestPermissionProbe:
     def test_denied_camera_leaves_start_locked(self):
         state = InterviewUIState()
         state.camera_permission, state.mic_permission = parse_permission_result(
-            "denied", "granted"
+            self._payload("denied", "granted")
         )
         view = render_preflight(state)
         assert view.can_start is False
         assert view.readiness == DEVICES_PENDING
         assert "denied" in view.camera_status
 
-    def test_unreadable_answer_never_unlocks_start(self):
-        """A value we do not understand must not be treated as granted."""
+    def test_one_unreadable_token_does_not_hide_the_other_device(self):
+        """Devices resolve independently — a garbled mic must not mask the camera."""
         state = InterviewUIState()
         state.camera_permission, state.mic_permission = parse_permission_result(
-            "granted", "???", "granted", "granted"
+            self._payload("granted", "???")
         )
         view = render_preflight(state)
-        assert view.can_start is False
+        assert state.camera_permission.state is PermissionState.GRANTED
         assert "couldn't read" in view.mic_status
+        assert view.can_start is False, "one good device is not enough"
 
-    def test_empty_probe_result_is_unreadable(self):
-        camera, mic = parse_permission_result()
+    def test_missing_key_is_unreadable(self):
+        camera, mic = parse_permission_result('{"v": 1, "camera": "granted"}')
+        assert camera.state is PermissionState.GRANTED
+        assert mic.state is PermissionState.UNKNOWN
+        assert "couldn't read" in mic.message
+
+    def test_malformed_json_is_unreadable(self):
+        camera, mic = parse_permission_result("not json at all")
         assert camera.state is PermissionState.UNKNOWN
         assert mic.state is PermissionState.UNKNOWN
         assert "couldn't read" in camera.message
 
-    def test_nested_list_is_accepted(self):
-        """Gradio may pass the probe's list nested rather than spread."""
-        assert parse_permission_result(["granted", "granted"]) == (
-            parse_permission_result("granted", "granted")
-        )
+    def test_empty_payload_is_unreadable(self):
+        for empty in ("", None, [], {}):
+            camera, mic = parse_permission_result(empty)
+            assert camera.state is PermissionState.UNKNOWN, empty
+            assert mic.state is PermissionState.UNKNOWN, empty
 
     def test_unavailable_is_distinct_from_denied(self):
         """No device and 'you said no' need different advice."""
-        _, mic = parse_permission_result("granted", "unavailable")
+        _, mic = parse_permission_result(self._payload("granted", "unavailable"))
         assert mic.state is PermissionState.UNAVAILABLE
         assert "no device" in mic.message
 
@@ -525,14 +536,24 @@ class TestPermissionProbe:
         assert "getUserMedia" in PROBE_JS
         assert "getTracks" in PROBE_JS and "stop()" in PROBE_JS
 
+    def test_probe_js_returns_one_json_string(self):
+        """The contract: a bare JSON string, not a positional array (see PROBE_JS)."""
+        assert "JSON.stringify" in PROBE_JS
+        assert "return [" not in PROBE_JS, "must not return a positional array"
+
 
 class TestAssembledDeviceCheck:
     """Story 51: the device check the candidate actually sees.
 
     The browser half cannot be tested from Python — the human clicks the button
-    and watches the prompt. These tests pin the parts Python *can* own: that the
-    old record-to-verify widgets are gone, that the probe is really wired to the
-    preflight outputs, and that the handler unlocks Start on a granted answer.
+    and watches the prompt. These pin the part Python *does* own, going through
+    **Gradio's real marshalling** (``process_api``, with the payload the
+    frontend actually sends) rather than calling the handler directly.
+
+    That distinction is the whole point: Story 51a first shipped with the handler
+    wired ``inputs=None``, so Gradio discarded the probe's result. Every test
+    still passed, because each called the handler directly with a value the real
+    bridge would never have delivered. Green tests, broken app.
     """
 
     @pytest.fixture
@@ -542,42 +563,64 @@ class TestAssembledDeviceCheck:
         state = InterviewUIState(recordings_root=tmp_path)
         with gr.Blocks() as demo:
             panel = interview_panel(state)
-        return state, demo, panel
+        probe = next(
+            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_permission_result"
+        )
+        return state, demo, panel, probe
+
+    @staticmethod
+    def _send(demo, probe, payload):
+        return asyncio.run(demo.process_api(probe, [payload]))["data"]
 
     def test_record_to_verify_widgets_are_gone(self, built):
         """No more 'record a short clip in each box' — that step is retired."""
-        _state, demo, _panel = built
+        _state, demo, _panel, _probe = built
         components = demo.get_config_file()["components"]
         labels = [c.get("props", {}).get("label") or "" for c in components]
         assert not any("Camera check" in label for label in labels)
         assert not any("Mic check" in label for label in labels)
 
-    def test_probe_button_is_wired_to_the_preflight_outputs(self, built):
-        _state, demo, panel = built
-        probe = next(
-            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_permission_result"
+    def test_probe_declares_an_input(self, built):
+        """The 51a regression: ``inputs=None`` made Gradio drop the payload."""
+        _state, _demo, panel, probe = built
+        assert len(probe.inputs) >= 1, (
+            "js= results map positionally onto declared inputs; with none, "
+            "the probe's answer is silently discarded"
         )
-        assert tuple(probe.outputs) == panel.preflight_outputs
+        assert list(probe.inputs) == [panel.probe_result]
+        assert panel.probe_result.visible is False, "carries the answer, not user input"
 
-    def test_granted_permission_unlocks_start_on_the_real_handler(self, built):
-        state, demo, panel = built
+    def test_probe_button_is_wired_to_the_preflight_outputs(self, built):
+        _state, _demo, panel, probe = built
+        assert tuple(probe.outputs) == panel.preflight_outputs
+        assert probe.js, "the probe never runs without js="
+
+    def test_granted_permission_unlocks_start_through_real_marshalling(self, built):
+        """End-to-end minus the browser: JSON string -> Gradio -> handler -> gate."""
+        state, demo, panel, probe = built
         assert state.session is None
-        probe = next(
-            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_permission_result"
+        updates = self._send(
+            demo, probe, json.dumps({"v": 1, "camera": "granted", "mic": "granted"})
         )
-        updates = asyncio.run(demo.postprocess_data(probe, probe.fn("granted", "granted"), None))
         assert state.camera_permission.state is PermissionState.GRANTED
         assert state.mic_permission.state is PermissionState.GRANTED
         # last preflight output is the Start button's interactivity
-        assert updates[-1] == {"interactive": True, "__type__": "update"}
+        assert updates[-1]["interactive"] is True
 
     def test_denied_permission_leaves_start_disabled(self, built):
-        _state, demo, _panel = built
-        probe = next(
-            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_permission_result"
+        _state, demo, _panel, probe = built
+        updates = self._send(
+            demo, probe, json.dumps({"v": 1, "camera": "denied", "mic": "granted"})
         )
-        updates = asyncio.run(demo.postprocess_data(probe, probe.fn("denied", "granted"), None))
-        assert updates[-1] == {"interactive": False, "__type__": "update"}
+        assert updates[-1]["interactive"] is False
+
+    def test_malformed_js_return_shows_the_honest_failure_state(self, built):
+        """Garbage from the browser must never unlock Start, and must say so."""
+        state, demo, _panel, probe = built
+        updates = self._send(demo, probe, "<<not json>>")
+        assert state.camera_permission.state is PermissionState.UNKNOWN
+        assert updates[-1]["interactive"] is False
+        assert "couldn't read" in updates[0]
 
 
 class TestAssembledPanel:

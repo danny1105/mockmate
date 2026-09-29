@@ -320,10 +320,8 @@ def _status_line(label: str, permission: DevicePermission) -> str:
 
 def render_preflight(state: InterviewUIState) -> PreflightView:
     """Pure view of the device permissions — the Start gate's single source of truth."""
-    ready = (
-        state.camera_permission.state is PermissionState.GRANTED
-        and state.mic_permission.state is PermissionState.GRANTED
-    )
+    granted = PermissionState.GRANTED
+    ready = state.camera_permission.state is granted and state.mic_permission.state is granted
     return PreflightView(
         camera_status=_status_line("Camera", state.camera_permission),
         mic_status=_status_line("Mic", state.mic_permission),
@@ -514,6 +512,7 @@ class InterviewPanel:
     """
 
     check_button: gr.Button
+    probe_result: gr.Textbox
     role_picker: gr.Dropdown
     start_button: gr.Button
     groups: dict[str, RoleGroup]
@@ -600,15 +599,12 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
         *(component for group in groups.values() for component in group.outputs),
     ]
 
-    def on_permission_result(*raw) -> tuple:
+    def on_permission_result(payload: object) -> tuple:
         """Record what the browser granted (Story 51) and re-gate Start.
 
-        ``PROBE_JS`` runs before this handler and its return value arrives as the
-        arguments. It is taken as ``*raw`` because Gradio may hand the probe's
-        list over spread across arguments or as one nested list; both flatten to
-        the same ``[camera, microphone]`` pair.
+        The one ``probe_result`` input is load-bearing — see :data:`PROBE_JS`.
         """
-        state.camera_permission, state.mic_permission = parse_permission_result(*raw)
+        state.camera_permission, state.mic_permission = parse_permission_result(payload)
         return to_preflight_outputs(render_preflight(state))
 
     def on_start(role: str | None) -> tuple:
@@ -649,8 +645,10 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
             end_recording(state.session, path)
         return to_panel_outputs(state, groups, selected=state.index)
 
+    # Load-bearing: a js= return maps positionally onto the declared inputs.
+    probe_result = gr.Textbox(visible=False, elem_id="permission-probe-result")
     check_button.click(
-        on_permission_result, inputs=None, outputs=preflight_outputs, js=PROBE_JS
+        on_permission_result, inputs=probe_result, outputs=preflight_outputs, js=PROBE_JS
     )
     start_button.click(on_start, inputs=role_picker, outputs=panel_outputs)
     next_button.click(on_advance, inputs=None, outputs=panel_outputs)
@@ -663,6 +661,7 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
 
     return InterviewPanel(
         check_button=check_button,
+        probe_result=probe_result,
         role_picker=role_picker,
         start_button=start_button,
         groups=groups,

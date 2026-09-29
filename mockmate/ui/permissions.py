@@ -1,36 +1,38 @@
 """Epic 10 / Story 51: permission-only device checks.
 
-Story 11 verified a *recorded clip* — decode the video, read the WAV, measure RMS.
-The browser is the authority on whether a device is usable, so the app only has to
-ask and observe. :data:`PROBE_JS` asks: it calls ``getUserMedia`` for the camera
-and the microphone, immediately stops every track it opened, and reports what the
-browser granted. Nothing is recorded, nothing is uploaded, and no clip is
-inspected — the ``cv2``/``soundfile`` verification is off the UI path entirely.
-
-This lives in ``ui/`` rather than ``capture/`` because a permission is a
-presentation concern: the browser grants it, the browser reports it, and the
-server never touches media to learn it.
-
-**The one thing Python cannot test is the browser.** The assembled-panel tests
-drive the handler with a synthetic probe result; they cannot prove the browser
-really prompts or really grants. So :func:`parse_permission_result` is written to
-be forgiving in the safe direction — anything it does not recognise becomes an
-explicit "couldn't read the browser's answer, press the button again" state. It
-never guesses ``GRANTED``, and it never unlocks Start on a value it did not
-understand.
+Story 11 verified a *recorded clip*; the browser is the authority on whether a
+device is usable, so the app only has to ask and observe. :data:`PROBE_JS` asks
+with ``getUserMedia``, immediately stops every track it opened, and reports what
+the browser granted — nothing is recorded, no clip is inspected. It lives in
+``ui/`` not ``capture/``: a permission is a presentation concern.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from enum import Enum
 
-#: Run before the Python handler; its return value arrives as the handler's args.
-#: Each probe stops its own tracks immediately, so holding the button open leaves
-#: no camera light on and no device locked. ``NotAllowedError`` is the browser
-#: saying "you said no" (or the prompt was dismissed); anything else — no device,
-#: insecure origin, another app holding the camera — is a different problem with a
-#: different fix, so it gets its own token rather than being reported as denied.
+# THE JS-RETURN CONTRACT (verified against Gradio 6.28, see Story 51a)
+# ---------------------------------------------------------------------
+# A ``js=`` return is NOT handed to the Python handler as a free argument:
+# Gradio makes it the request's ``data`` array, which maps *positionally onto the
+# handler's declared ``inputs`` components*. Three consequences, each confirmed
+# against the installed Gradio rather than assumed:
+#
+# 1. ``inputs=None`` DISCARDS the payload — the handler is called with zero
+#    arguments. That was the original bug: the probe worked in the browser and
+#    the app still said "couldn't read the browser's answer", because nothing
+#    reached the handler.
+# 2. So the handler MUST declare at least one input. We declare exactly one
+#    hidden input and send a single self-describing JSON string, so the two
+#    devices never depend on positional order.
+# 3. With one declared input, the frontend wraps a bare string into ``[string]``
+#    before sending, so a lone string arrives intact. That is what we return.
+#
+# Payload: ``{"v": 1, "camera": <token>, "mic": <token>}``, where each token is
+# "granted", "denied", or "unavailable". ``v`` lets the wire format change later
+# without a stale browser tab silently mis-parsing.
 PROBE_JS = """
 async () => {
   const ask = async (constraints) => {
@@ -42,7 +44,14 @@ async () => {
       return err && err.name === "NotAllowedError" ? "denied" : "unavailable";
     }
   };
-  return [await ask({ video: true }), await ask({ audio: true })];
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return JSON.stringify({ v: 1, camera: "unavailable", mic: "unavailable" });
+  }
+  return JSON.stringify({
+    v: 1,
+    camera: await ask({ video: true }),
+    mic: await ask({ audio: true }),
+  });
 }
 """
 
@@ -70,8 +79,7 @@ NOT_CHECKED = DevicePermission(
     "not checked yet — press **Check camera & mic**",
 )
 
-#: The probe ran but its answer did not make sense. Deliberately *not* GRANTED:
-#: an unreadable answer must never unlock the interview.
+#: The probe ran but its answer did not make sense — never GRANTED.
 UNREADABLE = DevicePermission(
     PermissionState.UNKNOWN,
     "couldn't read the browser's answer — press **Check camera & mic** again",
@@ -90,34 +98,27 @@ _TOKENS: dict[str, tuple[PermissionState, str]] = {
 }
 
 
-def _resolve(token: str) -> DevicePermission:
-    entry = _TOKENS.get(token)
+def _resolve(token: object) -> DevicePermission:
+    """Map one probe token onto a permission, defaulting to :data:`UNREADABLE`."""
+    entry = _TOKENS.get(token.strip().lower()) if isinstance(token, str) else None
     if entry is None:
         return UNREADABLE
     state, message = entry
     return DevicePermission(state, message)
 
 
-def _flatten(raw: tuple) -> list[str]:
-    """Every string in a possibly-nested tuple, lowercased and trimmed."""
-    out: list[str] = []
-    for item in raw:
-        if isinstance(item, (list, tuple)):
-            out.extend(_flatten(item))
-        elif isinstance(item, str):
-            out.append(item.strip().lower())
-    return out
+def parse_permission_result(payload: object) -> tuple[DevicePermission, DevicePermission]:
+    """Turn the probe's JSON string into one :class:`DevicePermission` per device.
 
-
-def parse_permission_result(*raw: object) -> tuple[DevicePermission, DevicePermission]:
-    """Turn the probe's return value into one :class:`DevicePermission` per device.
-
-    Takes ``*raw`` because Gradio may hand the probe's list over either spread
-    across the handler's arguments or as a single nested list; both flatten to
-    the same ``[camera, microphone]`` pair. Anything shorter than two recognisable
-    tokens is reported as :data:`UNREADABLE` for both devices.
+    ``payload`` is whatever Gradio delivered to the handler's single declared
+    input. Malformed/empty/unrecognised yields :data:`UNREADABLE` for both —
+    never ``GRANTED``. The two resolve independently, so one garbled token
+    cannot hide a real result for the other.
     """
-    values = _flatten(raw)
-    if len(values) < 2:
+    try:
+        report = json.loads(payload) if isinstance(payload, str) else payload
+    except ValueError:
         return UNREADABLE, UNREADABLE
-    return _resolve(values[0]), _resolve(values[1])
+    if not isinstance(report, dict):
+        return UNREADABLE, UNREADABLE
+    return _resolve(report.get("camera")), _resolve(report.get("mic"))
