@@ -1,9 +1,14 @@
-"""Epic 3 / Story 11: camera/mic pre-flight device-check tests.
+"""Epic 3 / Story 11: camera/mic pre-flight clip-verification tests.
 
 The checks are stateless clip verifiers, so everything runs against synthetic
 fixtures written to ``tmp_path`` — a generated WAV for the mic, a cv2-written
-clip for the camera — plus the UI gate (``render_preflight``) and the
-not-yet-recorded paths. No browser or real hardware involved.
+clip for the camera.
+
+Story 51 retired this path from the UI: the browser now reports permission and
+no clip is inspected. The remaining clip-verifier tests live here until 51b
+deletes the module. The UI gate that used to be tested here
+(``render_preflight``) moved to ``tests/test_interview_panel.py``, where the
+panel's own behaviour is tested.
 """
 
 from pathlib import Path
@@ -15,16 +20,9 @@ import soundfile as sf
 from mockmate.capture.preflight import (
     MIN_AUDIO_SECONDS,
     MIN_VIDEO_SECONDS,
-    DeviceCheck,
     DeviceState,
     check_audio_path,
     check_video,
-)
-from mockmate.ui.interview_panel import (
-    DEVICES_PENDING,
-    DEVICES_READY,
-    InterviewUIState,
-    render_preflight,
 )
 
 
@@ -129,28 +127,3 @@ class TestCheckVideo:
         check = check_video(path)
         assert check.state is DeviceState.OK
         assert "feed" in check.message
-
-
-class TestRenderPreflight:
-    def test_default_gates_start(self):
-        state = InterviewUIState()
-        view = render_preflight(state)
-        assert view.can_start is False
-        assert view.readiness == DEVICES_PENDING
-        assert "Camera" in view.camera_status
-        assert "Mic" in view.mic_status
-
-    def test_camera_alone_is_not_ready(self):
-        state = InterviewUIState()
-        state.camera_check = DeviceCheck(DeviceState.OK, "working — 1.2s feed")
-        view = render_preflight(state)
-        assert view.can_start is False
-        assert view.readiness == DEVICES_PENDING
-
-    def test_both_ok_enables_start(self):
-        state = InterviewUIState()
-        state.camera_check = DeviceCheck(DeviceState.OK, "working — 1.2s feed")
-        state.mic_check = DeviceCheck(DeviceState.OK, "working — 2.0s, RMS 0.30")
-        view = render_preflight(state)
-        assert view.can_start is True
-        assert view.readiness == DEVICES_READY
