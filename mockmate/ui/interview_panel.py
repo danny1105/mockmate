@@ -68,6 +68,13 @@ EMPTY_COUNTDOWN = "**Time left:** —"
 COMPLETE_PROMPT = "### Interview complete\n\n_Start a new interview to run another._"
 COMPLETE_PROGRESS = "**Interview complete**"
 
+# Per-slot status lines (Epic 10 / Story 52a). Plain UI text — not rubric territory.
+LOCKED_STATUS = "_Start the interview to answer._"
+CURRENT_STATUS = "**Answering now.** Record your answer, then Next or Skip."
+ANSWERED_STATUS = "**Answered.** Settled — read it back, don't re-record it."
+SKIPPED_STATUS = "**Skipped.** No answer was recorded for this question."
+UPCOMING_STATUS = "_Upcoming — look ahead, or record this one when you get here._"
+
 # Device pre-flight copy (Story 11). Plain UI text — not rubric territory.
 DEVICE_INSTRUCTIONS = (
     "### Device check\n\n"
@@ -105,6 +112,16 @@ class QuestionView:
     can_advance: bool
     can_skip: bool
     timer_running: bool
+
+
+@dataclass(frozen=True)
+class QuestionTabView:
+    """One question tab's state — plain strings and flags, no Gradio types."""
+
+    status: str
+    is_current: bool
+    can_advance: bool
+    can_skip: bool
 
 
 @dataclass(frozen=True)
@@ -164,6 +181,59 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
     )
 
 
+def _answered_ids(session: Session) -> set[str]:
+    """Question ids holding media: segmented answers plus clips not yet moved.
+
+    Derived, never stored, so a tab's label cannot drift from the model — a
+    recorded take reads as answered whether Story 13 has segmented it yet or not.
+    """
+    return {answer.question_id for answer in session.answers} | {
+        clip.question_id for clip in session.raw_clips
+    }
+
+
+def render_tab(state: InterviewUIState, index: int, question_id: str) -> QuestionTabView:
+    """Pure view of one question tab — its status line and its two gates.
+
+    The tab boundary **is** the answer boundary: Story 9's boundary is
+    ``session.question_ids[state.index]``, so exactly one slot is live and only
+    that slot offers Next/Skip. Clicking between tabs is pure navigation, which
+    is what lets the candidate read ahead without touching the state machine —
+    and what keeps a settled answer from being advanced a second time.
+
+    The live slot is tested *before* the recorded outcome, because a take that
+    has not been advanced past is still the open answer: it stays live (and so
+    re-takeable, and so its Next can open) until Next or Skip closes it. A slot
+    only reads as answered once it is behind the boundary.
+
+    Story 12: the live slot's ``can_advance`` is gated on a captured clip — the
+    app won't advance past an unrecorded answer; ``can_skip`` stays open, because
+    Skip explicitly records nothing.
+    """
+    session = state.session
+    if session is None:
+        return QuestionTabView(LOCKED_STATUS, False, False, False)
+    answered = question_id in _answered_ids(session)
+    if session.status is not SessionStatus.IN_PROGRESS:
+        # Completed: no answer is live, so every question has been settled one
+        # way or the other.
+        return QuestionTabView(
+            ANSWERED_STATUS if answered else SKIPPED_STATUS, False, False, False
+        )
+    if index == state.index:
+        return QuestionTabView(
+            CURRENT_STATUS,
+            True,
+            current_question_clip(session) is not None,
+            True,
+        )
+    if answered:
+        return QuestionTabView(ANSWERED_STATUS, False, False, False)
+    if index < state.index:
+        return QuestionTabView(SKIPPED_STATUS, False, False, False)
+    return QuestionTabView(UPCOMING_STATUS, False, False, False)
+
+
 def _status_line(label: str, check: DeviceCheck) -> str:
     """Render one device check as ``**Label:** <evidence>``."""
     return f"**{label}:** {check.message}"
@@ -206,10 +276,16 @@ def start_interview(state: InterviewUIState, role: str, bank: QuestionBank) -> N
 
 def advance_question(
     state: InterviewUIState,
+    tab_index: int,
     *,
     on_complete: Callable[[Session], None] | None = None,
 ) -> None:
     """Finish the current answer: open the next question or complete the session.
+
+    ``tab_index`` is the tab whose Next/Skip was clicked. The tab boundary **is**
+    the answer boundary, so a click on any other tab is navigation and not an
+    answer boundary: it is ignored, which is what makes a settled take safe to
+    re-read and keeps a stray click from advancing the session.
 
     Calls Story 9's ``advance_answer`` — an in-progress session either moves
     its logical boundary to the next question or transitions to ``COMPLETED``
@@ -232,6 +308,8 @@ def advance_question(
     """
     session = state.session
     if session is None or session.status is not SessionStatus.IN_PROGRESS:
+        return
+    if tab_index != state.index:
         return
     segment_current_answer(session, root=state.recordings_root)
     advance_answer(session)
@@ -339,7 +417,7 @@ def interview_panel(state: InterviewUIState) -> None:
     def on_advance() -> tuple:
         # Story 21: completing the session kicks voice analysis onto a
         # background thread — the Results tab polls until it finishes.
-        advance_question(state, on_complete=start_background_analysis)
+        advance_question(state, state.index, on_complete=start_background_analysis)
         return to_outputs(render(state, bank))
 
     def on_tick() -> tuple:
