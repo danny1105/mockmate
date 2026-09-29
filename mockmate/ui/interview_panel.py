@@ -103,8 +103,13 @@ class InterviewUIState:
 
 
 @dataclass(frozen=True)
-class QuestionView:
-    """Everything the question card shows — plain strings, no Gradio types."""
+class InterviewChrome:
+    """The session-level surface above the question — plain values, no Gradio types.
+
+    Epic 10 / Story 52a2: named for what it is. The question prompt and the two
+    answer gates still live here; Story 52a3 moves both into the question's own
+    tab, leaving this as progress, countdown and the role lock.
+    """
 
     prompt: str
     progress: str
@@ -112,6 +117,7 @@ class QuestionView:
     can_advance: bool
     can_skip: bool
     timer_running: bool
+    can_change_role: bool
 
 
 @dataclass(frozen=True)
@@ -140,36 +146,42 @@ def format_time(seconds: int) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
-def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
-    """Pure view of the current state — the single source of display truth.
+def render_chrome(state: InterviewUIState, bank: QuestionBank) -> InterviewChrome:
+    """Pure view of the session-level chrome — the single source of display truth.
 
     Story 12: ``can_advance`` (Next) is gated on a captured clip for the
     current question — the app won't advance past an unrecorded answer;
     ``can_skip`` stays open while in progress, because Skip explicitly records
     nothing.
+
+    Story 52a2: ``can_change_role`` locks the role picker once answers are live.
+    A role is the question set the session is walking, so switching it mid-run
+    would silently repoint the boundary at questions this candidate never saw.
     """
     if state.session is None:
-        return QuestionView(
+        return InterviewChrome(
             prompt=EMPTY_PROMPT,
             progress=EMPTY_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
             can_skip=False,
             timer_running=False,
+            can_change_role=True,
         )
     session = state.session
     if session.status is SessionStatus.COMPLETED:
-        return QuestionView(
+        return InterviewChrome(
             prompt=COMPLETE_PROMPT,
             progress=COMPLETE_PROGRESS,
             countdown=EMPTY_COUNTDOWN,
             can_advance=False,
             can_skip=False,
             timer_running=False,
+            can_change_role=True,
         )
     question = bank.get(session.question_ids[state.index])
     total = len(session.question_ids)
-    return QuestionView(
+    return InterviewChrome(
         prompt=(
             f"### {question.prompt}\n\n_({question.topic}, difficulty {question.difficulty}/5)_"
         ),
@@ -178,6 +190,7 @@ def render(state: InterviewUIState, bank: QuestionBank) -> QuestionView:
         can_advance=current_question_clip(session) is not None,
         can_skip=True,
         timer_running=state.seconds_left > 0,
+        can_change_role=False,
     )
 
 
@@ -327,8 +340,8 @@ def tick(state: InterviewUIState) -> None:
     state.seconds_left -= 1
 
 
-def to_outputs(view: QuestionView) -> tuple:
-    """Translate a plain view into Gradio outputs (order = outputs list)."""
+def to_chrome_outputs(view: InterviewChrome) -> tuple:
+    """Translate a chrome view into Gradio outputs (order = the chrome list)."""
     return (
         view.prompt,
         view.progress,
@@ -336,6 +349,7 @@ def to_outputs(view: QuestionView) -> tuple:
         gr.update(interactive=view.can_advance),
         gr.update(interactive=view.can_skip),
         gr.Timer(active=view.timer_running),
+        gr.update(interactive=view.can_change_role),
     )
 
 
@@ -347,7 +361,7 @@ def interview_panel(state: InterviewUIState) -> None:
     context (the shell's ``gr.Tab``).
     """
     bank = QuestionBank.load_from_dir()
-    initial = render(state, bank)
+    initial = render_chrome(state, bank)
     preflight = render_preflight(state)
     roles = bank.roles()
 
@@ -398,7 +412,10 @@ def interview_panel(state: InterviewUIState) -> None:
 
     countdown_timer = gr.Timer(value=1, active=initial.timer_running)
 
-    outputs = [question_card, progress, countdown, next_button, skip_button, countdown_timer]
+    chrome_outputs = [
+        question_card, progress, countdown, next_button, skip_button,
+        countdown_timer, role_picker,
+    ]
     preflight_outputs = [camera_status, mic_status, readiness, start_button]
 
     def on_camera_stop(path: str | None) -> tuple:
@@ -412,17 +429,17 @@ def interview_panel(state: InterviewUIState) -> None:
     def on_start(role: str | None) -> tuple:
         if role is not None:
             start_interview(state, role, bank)
-        return to_outputs(render(state, bank))
+        return to_chrome_outputs(render_chrome(state, bank))
 
     def on_advance() -> tuple:
         # Story 21: completing the session kicks voice analysis onto a
         # background thread — the Results tab polls until it finishes.
         advance_question(state, state.index, on_complete=start_background_analysis)
-        return to_outputs(render(state, bank))
+        return to_chrome_outputs(render_chrome(state, bank))
 
     def on_tick() -> tuple:
         tick(state)
-        return to_outputs(render(state, bank))
+        return to_chrome_outputs(render_chrome(state, bank))
 
     def on_recording_started() -> None:
         """Anchor the webcam recorder to the current boundary (Story 12).
@@ -442,13 +459,15 @@ def interview_panel(state: InterviewUIState) -> None:
         """
         if path and state.session is not None and state.session.recording_question_id is not None:
             end_recording(state.session, path)
-        return to_outputs(render(state, bank))
+        return to_chrome_outputs(render_chrome(state, bank))
 
     camera.stop_recording(on_camera_stop, inputs=camera, outputs=preflight_outputs)
     mic.change(on_mic_change, inputs=mic, outputs=preflight_outputs)
-    start_button.click(on_start, inputs=role_picker, outputs=outputs)
-    next_button.click(on_advance, inputs=None, outputs=outputs)
-    skip_button.click(on_advance, inputs=None, outputs=outputs)
-    countdown_timer.tick(on_tick, inputs=None, outputs=outputs)
+    start_button.click(on_start, inputs=role_picker, outputs=chrome_outputs)
+    next_button.click(on_advance, inputs=None, outputs=chrome_outputs)
+    skip_button.click(on_advance, inputs=None, outputs=chrome_outputs)
+    countdown_timer.tick(on_tick, inputs=None, outputs=chrome_outputs)
     answer_recorder.start_recording(on_recording_started, inputs=None, outputs=None)
-    answer_recorder.stop_recording(on_recording_stopped, inputs=answer_recorder, outputs=outputs)
+    answer_recorder.stop_recording(
+        on_recording_stopped, inputs=answer_recorder, outputs=chrome_outputs
+    )

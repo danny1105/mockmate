@@ -34,7 +34,7 @@ from mockmate.ui.interview_panel import (
     QuestionTabView,
     advance_question,
     format_time,
-    render,
+    render_chrome,
     render_tab,
     start_interview,
     tick,
@@ -103,30 +103,41 @@ class TestFormatTime:
         assert format_time(seconds) == expected
 
 
-class TestRender:
+class TestChrome:
+    """Story 52a2: the session-level surface, including the role lock."""
+
     def test_pre_start_empty_state(self, state, bank):
-        view = render(state, bank)
+        view = render_chrome(state, bank)
         assert view.prompt == EMPTY_PROMPT
         assert view.progress == EMPTY_PROGRESS
         assert view.countdown == EMPTY_COUNTDOWN
         assert view.can_advance is False
         assert view.timer_running is False
+        assert view.can_change_role is True  # nothing to lock yet
 
     def test_first_question_after_start(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        view = render(state, bank)
+        view = render_chrome(state, bank)
         assert "Prompt 1" in view.prompt
         assert view.progress == "**Question 1 of 3**"
         assert view.countdown == "**Time left:** 02:00"
         assert view.can_advance is False  # story 12: Next waits for a recorded clip
         assert view.can_skip is True
         assert view.timer_running is True
+        assert view.can_change_role is False  # story 52a2: the role is fixed mid-run
+
+    def test_role_unlocks_again_after_completion(self, state, bank):
+        """Story 52a2: the lock is about live answers, not about the session."""
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            advance_question(state, state.index)
+        assert render_chrome(state, bank).can_change_role is True
 
     def test_next_gated_on_captured_clip(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        assert render(state, bank).can_advance is False
+        assert render_chrome(state, bank).can_advance is False
         record_current_answer(state)
-        view = render(state, bank)
+        view = render_chrome(state, bank)
         assert view.can_advance is True
         assert view.can_skip is True
         assert state.session.raw_clips[0].question_id == "q_001"
@@ -202,12 +213,12 @@ class TestAdvanceQuestion:
         for _ in range(2):
             record_current_answer(state)
             advance_question(state, state.index)
-        view = render(state, bank)
+        view = render_chrome(state, bank)
         assert view.can_skip is True  # the last answer must still be finishable
         assert view.can_advance is False  # ...but only once it has a clip
         assert view.progress == "**Question 3 of 3**"
         record_current_answer(state)
-        assert render(state, bank).can_advance is True
+        assert render_chrome(state, bank).can_advance is True
 
     def test_skip_advances_without_a_clip(self, state, bank):
         start_interview(state, "senior_backend", bank)
@@ -298,13 +309,14 @@ class TestCompletion:
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
             advance_question(state, state.index)
-        view = render(state, bank)
+        view = render_chrome(state, bank)
         assert state.session.status is SessionStatus.COMPLETED
         assert view.prompt == COMPLETE_PROMPT
         assert view.progress == COMPLETE_PROGRESS
         assert view.countdown == EMPTY_COUNTDOWN
         assert view.can_advance is False
         assert view.timer_running is False
+        assert view.can_change_role is True  # nothing to lock yet
 
     def test_start_interview_after_completion_is_fresh(self, state, bank):
         start_interview(state, "senior_backend", bank)
@@ -329,7 +341,7 @@ class TestTick:
             tick(state)
         assert state.seconds_left == 0
         assert state.index == 0
-        assert render(state, bank).timer_running is False
+        assert render_chrome(state, bank).timer_running is False
 
     def test_noop_without_session(self, state):
         tick(state)
