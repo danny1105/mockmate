@@ -1,8 +1,12 @@
-"""Epic 2 / Story 8 + Story 9: question-presentation UI flow tests.
+"""Epic 2 / Story 8 + Story 9 + Epic 10 / Story 52a: question-presentation UI flow tests.
 
 Handlers take an explicit ``InterviewUIState``, so the whole
 start → advance → tick → complete sequence is unit-tested without launching
 Gradio; one build test covers the panel's event wiring inside a Blocks context.
+
+Story 52a (52a1) covers the per-question tab *views*: which slot is live, which
+are settled, which are still upcoming — and the rule that only the live slot may
+move the state machine. Gradio's tab components land with 52a2.
 """
 
 import json
@@ -15,16 +19,23 @@ from mockmate.capture.recorder import begin_recording, end_recording
 from mockmate.interview.questions import QuestionBank
 from mockmate.models import SessionStatus
 from mockmate.ui.interview_panel import (
+    ANSWERED_STATUS,
     COMPLETE_PROGRESS,
     COMPLETE_PROMPT,
+    CURRENT_STATUS,
     EMPTY_COUNTDOWN,
     EMPTY_PROGRESS,
     EMPTY_PROMPT,
+    LOCKED_STATUS,
     QUESTION_SECONDS,
+    SKIPPED_STATUS,
+    UPCOMING_STATUS,
     InterviewUIState,
+    QuestionTabView,
     advance_question,
     format_time,
     render,
+    render_tab,
     start_interview,
     tick,
 )
@@ -56,6 +67,11 @@ def question(i: int, role: str) -> dict:
 def make_bank(role: str, tmp_path: Path, n: int = 3) -> QuestionBank:
     (tmp_path / "bank.json").write_text(json.dumps([question(i, role) for i in range(1, n + 1)]))
     return QuestionBank.load_from_dir(tmp_path)
+
+
+def tab(state: InterviewUIState, index: int) -> QuestionTabView:
+    """The view of the tab holding question ``index`` (fixture ids are ``q_001``…)."""
+    return render_tab(state, index, f"q_{index + 1:03d}")
 
 
 def record_current_answer(state: InterviewUIState, name: str = "answer.webm") -> None:
@@ -128,7 +144,7 @@ class TestStartInterview:
 
     def test_resets_index_and_countdown(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        advance_question(state)
+        advance_question(state, state.index)
         tick(state)
         start_interview(state, "senior_backend", bank)
         assert state.index == 0
@@ -144,7 +160,7 @@ class TestAdvanceQuestion:
         start_interview(state, "senior_backend", bank)
         tick(state)
         tick(state)
-        advance_question(state)
+        advance_question(state, state.index)
         assert state.index == 1
         assert state.seconds_left == QUESTION_SECONDS
         assert state.session.current_question_id == "q_002"
@@ -152,16 +168,16 @@ class TestAdvanceQuestion:
     def test_advancing_past_last_completes(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(5):
-            advance_question(state)
+            advance_question(state, state.index)
         assert state.session.status is SessionStatus.COMPLETED
         assert state.session.completed_at is not None
         assert state.session.current_question_id is None
         assert state.index == 2
-        advance_question(state)  # completed is a UI no-op, not an error
+        advance_question(state, state.index)  # completed is a UI no-op, not an error
         assert state.session.status is SessionStatus.COMPLETED
 
     def test_noop_without_session(self, state):
-        advance_question(state)
+        advance_question(state, state.index)
         assert state.session is None
         assert state.index == 0
 
@@ -169,15 +185,15 @@ class TestAdvanceQuestion:
         fired: list[SessionStatus] = []
         start_interview(state, "senior_backend", bank)
         for _ in range(2):
-            advance_question(state, on_complete=lambda s: fired.append(s.status))
+            advance_question(state, state.index, on_complete=lambda s: fired.append(s.status))
         assert fired == []
-        advance_question(state, on_complete=lambda s: fired.append(s.status))
+        advance_question(state, state.index, on_complete=lambda s: fired.append(s.status))
         assert fired == [SessionStatus.COMPLETED]
 
     def test_on_complete_not_called_when_session_not_completed(self, state, bank):
         fired = []
         start_interview(state, "senior_backend", bank)
-        advance_question(state, on_complete=lambda s: fired.append(s))
+        advance_question(state, state.index, on_complete=lambda s: fired.append(s))
         assert fired == []
         assert state.session.status is SessionStatus.IN_PROGRESS
 
@@ -185,7 +201,7 @@ class TestAdvanceQuestion:
         start_interview(state, "senior_backend", bank)
         for _ in range(2):
             record_current_answer(state)
-            advance_question(state)
+            advance_question(state, state.index)
         view = render(state, bank)
         assert view.can_skip is True  # the last answer must still be finishable
         assert view.can_advance is False  # ...but only once it has a clip
@@ -195,7 +211,7 @@ class TestAdvanceQuestion:
 
     def test_skip_advances_without_a_clip(self, state, bank):
         start_interview(state, "senior_backend", bank)
-        advance_question(state)
+        advance_question(state, state.index)
         assert state.index == 1
         assert state.session.current_question_id == "q_002"
 
@@ -203,17 +219,85 @@ class TestAdvanceQuestion:
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
             record_current_answer(state)
-            advance_question(state)
+            advance_question(state, state.index)
         assert {meta.question_id for meta in state.session.answers} == {"q_001", "q_002", "q_003"}
         assert state.session.raw_clips == []  # story 13: segmented clips move into answers
         assert state.session.status is SessionStatus.COMPLETED
+
+
+class TestTab:
+    """Story 52a1: one tab per question, with exactly one live slot."""
+
+    def test_every_tab_locked_before_start(self, state):
+        for index in range(3):
+            assert tab(state, index) == QuestionTabView(LOCKED_STATUS, False, False, False)
+
+    def test_first_tab_live_and_next_gated_on_a_clip(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        view = tab(state, 0)
+        assert view.status == CURRENT_STATUS
+        assert view.is_current is True
+        assert view.can_advance is False  # story 12: Next waits for a recorded clip
+        assert view.can_skip is True
+
+    def test_later_tabs_are_upcoming_and_inert(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        for index in (1, 2):
+            view = tab(state, index)
+            assert view.status == UPCOMING_STATUS
+            assert (view.is_current, view.can_advance, view.can_skip) == (False, False, False)
+
+    def test_a_take_keeps_its_tab_live_until_advanced_past(self, state, bank):
+        """A recorded take is still the open answer — re-takeable, and Next opens."""
+        start_interview(state, "senior_backend", bank)
+        record_current_answer(state)
+        view = tab(state, 0)
+        assert view.status == CURRENT_STATUS
+        assert view.is_current is True
+        assert view.can_advance is True  # the clip un-gates Next (story 12)
+        advance_question(state, state.index)
+        assert tab(state, 0).status == ANSWERED_STATUS  # ...and now it is settled
+
+    def test_outcome_is_derived_from_segmented_answers_too(self, state, bank):
+        """Story 52a1: a tab reads ``session.answers`` as well as raw clips."""
+        start_interview(state, "senior_backend", bank)
+        record_current_answer(state)
+        advance_question(state, state.index)
+        assert state.session.raw_clips == []  # story 13 moved the clip into answers
+        assert tab(state, 0).status == ANSWERED_STATUS
+
+    def test_advancing_promotes_the_next_tab(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        advance_question(state, state.index)  # skipped, nothing recorded
+        assert tab(state, 0).status == SKIPPED_STATUS
+        assert tab(state, 1).status == CURRENT_STATUS
+        assert tab(state, 1).is_current is True
+
+    def test_settled_tab_can_never_be_re_advanced(self, state, bank):
+        """Story 52a1: a past tab is view-only — its own Next is a no-op."""
+        start_interview(state, "senior_backend", bank)
+        record_current_answer(state)
+        advance_question(state, state.index)
+        assert state.index == 1
+        advance_question(state, 0)  # the settled tab's Next
+        assert state.index == 1
+        assert state.session.current_question_id == "q_002"
+
+    def test_every_tab_locks_on_completion(self, state, bank):
+        start_interview(state, "senior_backend", bank)
+        for _ in range(3):
+            advance_question(state, state.index)
+        for index in range(3):
+            view = tab(state, index)
+            assert view.status == SKIPPED_STATUS
+            assert (view.is_current, view.can_advance, view.can_skip) == (False, False, False)
 
 
 class TestCompletion:
     def test_advance_from_last_question_renders_completion(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
-            advance_question(state)
+            advance_question(state, state.index)
         view = render(state, bank)
         assert state.session.status is SessionStatus.COMPLETED
         assert view.prompt == COMPLETE_PROMPT
@@ -225,7 +309,7 @@ class TestCompletion:
     def test_start_interview_after_completion_is_fresh(self, state, bank):
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
-            advance_question(state)
+            advance_question(state, state.index)
         old_id = state.session.session_id
         start_interview(state, "senior_backend", bank)
         assert state.session.status is SessionStatus.IN_PROGRESS
@@ -261,7 +345,7 @@ class TestResultsAfterFlow:
         assert results_markdown(state.session) == EMPTY_RESULTS  # in progress
         for _ in range(3):
             record_current_answer(state)
-            advance_question(state)
+            advance_question(state, state.index)
         md = results_markdown(state.session)
         assert "**Role:** senior_backend" in md
         assert "**Questions answered:** 3" in md
@@ -271,7 +355,7 @@ class TestResultsAfterFlow:
         """Story 14a: the summary counts recorded segments, not questions traversed."""
         start_interview(state, "senior_backend", bank)
         for _ in range(3):
-            advance_question(state)  # Skip — nothing recorded or segmented
+            advance_question(state, state.index)  # Skip — nothing recorded or segmented
         md = results_markdown(state.session)
         assert "**Role:** senior_backend" in md
         assert "**Questions answered:** 0" in md
