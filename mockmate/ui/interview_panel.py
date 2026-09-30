@@ -74,13 +74,19 @@ from pathlib import Path
 
 import gradio as gr
 
-from mockmate.capture.preflight import DeviceCheck, DeviceState, check_audio_path, check_video
 from mockmate.capture.recorder import begin_recording, current_question_clip, end_recording
 from mockmate.capture.segmenter import segment_current_answer
 from mockmate.interview.questions import Question, QuestionBank
 from mockmate.interview.session import advance_answer, begin_answer, start_session
 from mockmate.models import Session, SessionStatus
 from mockmate.pipeline import start_background_analysis
+from mockmate.ui.permissions import (
+    NOT_CHECKED,
+    PROBE_JS,
+    DevicePermission,
+    PermissionState,
+    parse_permission_result,
+)
 
 # Per-question countdown. Presentation-only (not a scoring threshold, so not
 # rubric territory); easy to make configurable later if wanted.
@@ -101,16 +107,15 @@ ANSWERED_STATUS = "**Answered.** Settled — read it back, don't re-record it."
 SKIPPED_STATUS = "**Skipped.** No answer was recorded for this question."
 UPCOMING_STATUS = "_Upcoming — look ahead, or record this one when you get here._"
 
-# Device pre-flight copy (Story 11). Plain UI text — not rubric territory.
+# Device pre-flight copy (Story 51). Plain UI text — not rubric territory.
 DEVICE_INSTRUCTIONS = (
     "### Device check\n\n"
-    "_Before starting, verify both devices: record a short clip in each box below. "
-    "The browser asks for camera and microphone permission the **first** time "
-    "(choose **Allow**). If a box never produces a clip, permission was denied — "
-    "re-enable it in the browser's site settings._"
+    "_Your browser is the authority on whether the camera and microphone work. "
+    "Press **Check camera & mic** and allow both when it asks. Nothing is "
+    "recorded here — Start unlocks as soon as both are granted._"
 )
-DEVICES_READY = "**Ready to start — camera and microphone check out.**"
-DEVICES_PENDING = "_Waiting: verify the camera and microphone above to enable Start._"
+DEVICES_READY = "**Ready to start — the browser granted camera and microphone.**"
+DEVICES_PENDING = "_Press **Check camera & mic** to grant both, then Start._"
 
 # Answer-recording webcam (Story 12). Plain UI copy — device-sanity, not rubric.
 RECORDING_LABEL = "Answer recording — press record while answering, stop when done"
@@ -118,13 +123,13 @@ RECORDING_LABEL = "Answer recording — press record while answering, stop when 
 
 @dataclass
 class InterviewUIState:
-    """The one live session plus the current question's countdown, and device checks."""
+    """The one live session plus the current question's countdown, and permissions."""
 
     session: Session | None = None
     index: int = 0
     seconds_left: int = QUESTION_SECONDS
-    camera_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
-    mic_check: DeviceCheck = DeviceCheck(DeviceState.UNCHECKED, "not checked")
+    camera_permission: DevicePermission = NOT_CHECKED
+    mic_permission: DevicePermission = NOT_CHECKED
     recordings_root: Path | None = None
 
 
@@ -308,17 +313,18 @@ def render_tab(state: InterviewUIState, index: int, question_id: str) -> Questio
     return UPCOMING_TAB
 
 
-def _status_line(label: str, check: DeviceCheck) -> str:
-    """Render one device check as ``**Label:** <evidence>``."""
-    return f"**{label}:** {check.message}"
+def _status_line(label: str, permission: DevicePermission) -> str:
+    """Render one device permission as ``**Label:** <evidence>``."""
+    return f"**{label}:** {permission.message}"
 
 
 def render_preflight(state: InterviewUIState) -> PreflightView:
-    """Pure view of the device checks — the Start gate's single source of truth."""
-    ready = state.camera_check.state is DeviceState.OK and state.mic_check.state is DeviceState.OK
+    """Pure view of the device permissions — the Start gate's single source of truth."""
+    granted = PermissionState.GRANTED
+    ready = state.camera_permission.state is granted and state.mic_permission.state is granted
     return PreflightView(
-        camera_status=_status_line("Camera", state.camera_check),
-        mic_status=_status_line("Mic", state.mic_check),
+        camera_status=_status_line("Camera", state.camera_permission),
+        mic_status=_status_line("Mic", state.mic_permission),
         readiness=DEVICES_READY if ready else DEVICES_PENDING,
         can_start=ready,
     )
@@ -505,12 +511,15 @@ class InterviewPanel:
     already consumes the same way.
     """
 
+    check_button: gr.Button
+    probe_result: gr.Textbox
     role_picker: gr.Dropdown
     start_button: gr.Button
     groups: dict[str, RoleGroup]
     answer_recorder: gr.Video
     skip_button: gr.Button
     next_button: gr.Button
+    preflight_outputs: tuple
     panel_outputs: tuple
 
 
@@ -533,18 +542,7 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
 
     with gr.Column():
         gr.Markdown(DEVICE_INSTRUCTIONS)
-        with gr.Row():
-            camera = gr.Video(
-                sources=["webcam"],
-                include_audio=True,
-                label="Camera check — record 2–3 seconds",
-            )
-            mic = gr.Audio(
-                sources=["microphone"],
-                type="filepath",
-                format="wav",
-                label="Mic check — record, then play it back",
-            )
+        check_button = gr.Button("Check camera & mic", variant="primary")
         camera_status = gr.Markdown(preflight.camera_status)
         mic_status = gr.Markdown(preflight.mic_status)
         readiness = gr.Markdown(preflight.readiness)
@@ -601,12 +599,12 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
         *(component for group in groups.values() for component in group.outputs),
     ]
 
-    def on_camera_stop(path: str | None) -> tuple:
-        state.camera_check = check_video(path)
-        return to_preflight_outputs(render_preflight(state))
+    def on_permission_result(payload: object) -> tuple:
+        """Record what the browser granted (Story 51) and re-gate Start.
 
-    def on_mic_change(path: str | None) -> tuple:
-        state.mic_check = check_audio_path(path)
+        The one ``probe_result`` input is load-bearing — see :data:`PROBE_JS`.
+        """
+        state.camera_permission, state.mic_permission = parse_permission_result(payload)
         return to_preflight_outputs(render_preflight(state))
 
     def on_start(role: str | None) -> tuple:
@@ -647,8 +645,11 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
             end_recording(state.session, path)
         return to_panel_outputs(state, groups, selected=state.index)
 
-    camera.stop_recording(on_camera_stop, inputs=camera, outputs=preflight_outputs)
-    mic.change(on_mic_change, inputs=mic, outputs=preflight_outputs)
+    # Load-bearing: a js= return maps positionally onto the declared inputs.
+    probe_result = gr.Textbox(visible=False, elem_id="permission-probe-result")
+    check_button.click(
+        on_permission_result, inputs=probe_result, outputs=preflight_outputs, js=PROBE_JS
+    )
     start_button.click(on_start, inputs=role_picker, outputs=panel_outputs)
     next_button.click(on_advance, inputs=None, outputs=panel_outputs)
     skip_button.click(on_advance, inputs=None, outputs=panel_outputs)
@@ -659,12 +660,15 @@ def interview_panel(state: InterviewUIState) -> InterviewPanel:
     )
 
     return InterviewPanel(
+        check_button=check_button,
+        probe_result=probe_result,
         role_picker=role_picker,
         start_button=start_button,
         groups=groups,
         answer_recorder=answer_recorder,
         skip_button=skip_button,
         next_button=next_button,
+        preflight_outputs=tuple(preflight_outputs),
         panel_outputs=tuple(panel_outputs),
     )
 

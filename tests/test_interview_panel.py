@@ -24,6 +24,8 @@ from mockmate.ui.interview_panel import (
     COMPLETE_PROGRESS,
     COMPLETE_PROMPT,
     CURRENT_STATUS,
+    DEVICES_PENDING,
+    DEVICES_READY,
     EMPTY_COUNTDOWN,
     EMPTY_PROGRESS,
     EMPTY_PROMPT,
@@ -39,12 +41,14 @@ from mockmate.ui.interview_panel import (
     format_time,
     interview_panel,
     render_chrome,
+    render_preflight,
     render_tab,
     start_interview,
     tick,
     to_chrome_outputs,
     to_panel_outputs,
 )
+from mockmate.ui.permissions import PROBE_JS, PermissionState, parse_permission_result
 from mockmate.ui.results_panel import EMPTY_RESULTS, results_markdown
 from mockmate.ui.tabs import interview_tab
 
@@ -463,6 +467,160 @@ class TestPanelOutputs:
         advance_question(state, state.index)
         out, at = self.repaint(state, groups, selected=state.index)
         assert out[at["senior_backend"] + 1] == ANSWERED_STATUS
+
+
+class TestPermissionProbe:
+    """Story 51: mapping the probe's JSON payload onto the Start gate."""
+
+    @staticmethod
+    def _payload(camera: str, mic: str) -> str:
+        return json.dumps({"v": 1, "camera": camera, "mic": mic})
+
+    def test_granted_both_unlocks_start(self):
+        state = InterviewUIState()
+        assert render_preflight(state).can_start is False, "not checked yet"
+        state.camera_permission, state.mic_permission = parse_permission_result(
+            self._payload("granted", "granted")
+        )
+        view = render_preflight(state)
+        assert view.can_start is True
+        assert view.readiness == DEVICES_READY
+
+    def test_denied_camera_leaves_start_locked(self):
+        state = InterviewUIState()
+        state.camera_permission, state.mic_permission = parse_permission_result(
+            self._payload("denied", "granted")
+        )
+        view = render_preflight(state)
+        assert view.can_start is False
+        assert view.readiness == DEVICES_PENDING
+        assert "denied" in view.camera_status
+
+    def test_one_unreadable_token_does_not_hide_the_other_device(self):
+        """Devices resolve independently — a garbled mic must not mask the camera."""
+        state = InterviewUIState()
+        state.camera_permission, state.mic_permission = parse_permission_result(
+            self._payload("granted", "???")
+        )
+        view = render_preflight(state)
+        assert state.camera_permission.state is PermissionState.GRANTED
+        assert "couldn't read" in view.mic_status
+        assert view.can_start is False, "one good device is not enough"
+
+    def test_missing_key_is_unreadable(self):
+        camera, mic = parse_permission_result('{"v": 1, "camera": "granted"}')
+        assert camera.state is PermissionState.GRANTED
+        assert mic.state is PermissionState.UNKNOWN
+        assert "couldn't read" in mic.message
+
+    def test_malformed_json_is_unreadable(self):
+        camera, mic = parse_permission_result("not json at all")
+        assert camera.state is PermissionState.UNKNOWN
+        assert mic.state is PermissionState.UNKNOWN
+        assert "couldn't read" in camera.message
+
+    def test_empty_payload_is_unreadable(self):
+        for empty in ("", None, [], {}):
+            camera, mic = parse_permission_result(empty)
+            assert camera.state is PermissionState.UNKNOWN, empty
+            assert mic.state is PermissionState.UNKNOWN, empty
+
+    def test_unavailable_is_distinct_from_denied(self):
+        """No device and 'you said no' need different advice."""
+        _, mic = parse_permission_result(self._payload("granted", "unavailable"))
+        assert mic.state is PermissionState.UNAVAILABLE
+        assert "no device" in mic.message
+
+    def test_probe_js_stops_its_tracks(self):
+        """The probe must not leave the camera light on."""
+        assert "getUserMedia" in PROBE_JS
+        assert "getTracks" in PROBE_JS and "stop()" in PROBE_JS
+
+    def test_probe_js_returns_one_json_string(self):
+        """The contract: a bare JSON string, not a positional array (see PROBE_JS)."""
+        assert "JSON.stringify" in PROBE_JS
+        assert "return [" not in PROBE_JS, "must not return a positional array"
+
+
+class TestAssembledDeviceCheck:
+    """Story 51: the device check the candidate actually sees.
+
+    The browser half cannot be tested from Python — the human clicks the button
+    and watches the prompt. These pin the part Python *does* own, going through
+    **Gradio's real marshalling** (``process_api``, with the payload the
+    frontend actually sends) rather than calling the handler directly.
+
+    That distinction is the whole point: Story 51a first shipped with the handler
+    wired ``inputs=None``, so Gradio discarded the probe's result. Every test
+    still passed, because each called the handler directly with a value the real
+    bridge would never have delivered. Green tests, broken app.
+    """
+
+    @pytest.fixture
+    def built(self, monkeypatch, tmp_path):
+        bank = make_two_role_bank(tmp_path)
+        monkeypatch.setattr(QuestionBank, "load_from_dir", staticmethod(lambda root=None: bank))
+        state = InterviewUIState(recordings_root=tmp_path)
+        with gr.Blocks() as demo:
+            panel = interview_panel(state)
+        probe = next(
+            bf for bf in demo.fns.values() if getattr(bf, "name", None) == "on_permission_result"
+        )
+        return state, demo, panel, probe
+
+    @staticmethod
+    def _send(demo, probe, payload):
+        return asyncio.run(demo.process_api(probe, [payload]))["data"]
+
+    def test_record_to_verify_widgets_are_gone(self, built):
+        """No more 'record a short clip in each box' — that step is retired."""
+        _state, demo, _panel, _probe = built
+        components = demo.get_config_file()["components"]
+        labels = [c.get("props", {}).get("label") or "" for c in components]
+        assert not any("Camera check" in label for label in labels)
+        assert not any("Mic check" in label for label in labels)
+
+    def test_probe_declares_an_input(self, built):
+        """The 51a regression: ``inputs=None`` made Gradio drop the payload."""
+        _state, _demo, panel, probe = built
+        assert len(probe.inputs) >= 1, (
+            "js= results map positionally onto declared inputs; with none, "
+            "the probe's answer is silently discarded"
+        )
+        assert list(probe.inputs) == [panel.probe_result]
+        assert panel.probe_result.visible is False, "carries the answer, not user input"
+
+    def test_probe_button_is_wired_to_the_preflight_outputs(self, built):
+        _state, _demo, panel, probe = built
+        assert tuple(probe.outputs) == panel.preflight_outputs
+        assert probe.js, "the probe never runs without js="
+
+    def test_granted_permission_unlocks_start_through_real_marshalling(self, built):
+        """End-to-end minus the browser: JSON string -> Gradio -> handler -> gate."""
+        state, demo, panel, probe = built
+        assert state.session is None
+        updates = self._send(
+            demo, probe, json.dumps({"v": 1, "camera": "granted", "mic": "granted"})
+        )
+        assert state.camera_permission.state is PermissionState.GRANTED
+        assert state.mic_permission.state is PermissionState.GRANTED
+        # last preflight output is the Start button's interactivity
+        assert updates[-1]["interactive"] is True
+
+    def test_denied_permission_leaves_start_disabled(self, built):
+        _state, demo, _panel, probe = built
+        updates = self._send(
+            demo, probe, json.dumps({"v": 1, "camera": "denied", "mic": "granted"})
+        )
+        assert updates[-1]["interactive"] is False
+
+    def test_malformed_js_return_shows_the_honest_failure_state(self, built):
+        """Garbage from the browser must never unlock Start, and must say so."""
+        state, demo, _panel, probe = built
+        updates = self._send(demo, probe, "<<not json>>")
+        assert state.camera_permission.state is PermissionState.UNKNOWN
+        assert updates[-1]["interactive"] is False
+        assert "couldn't read" in updates[0]
 
 
 class TestAssembledPanel:
