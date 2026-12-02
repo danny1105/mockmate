@@ -17,7 +17,3 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python app.py
 ```
-
-## Building with OpenCode
-Work one story at a time:
-> "Read docs/epics.md. Implement Epic 1, Story 1. Follow AGENTS.md. Plan first."
